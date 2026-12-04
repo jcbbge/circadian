@@ -4,12 +4,12 @@
 // Run: node --test src/turnlog.test.ts   (bun is not on hive or M5)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  VectorCache, answerFor, embedDocText, ftsQuery, messageParts, openTurnDb, pendingVectors,
-  quantize, questionFor, searchTurns, syncTurns,
+  SCHEMA_VERSION, VectorCache, answerFor, embedDocText, ftsQuery, isNoiseTurn, messageParts,
+  openTurnDb, pendingVectors, pruneNoiseTurns, quantize, questionFor, searchTurns, syncTurns,
 } from "./turnlog.ts";
 
 const old = "2026-11-01T10:00:00.000Z";
@@ -44,6 +44,36 @@ test("ftsQuery quotes terms and scopes to the prose column", () => {
   assert.equal(ftsQuery(['a"b', "c"]), 'text : ("ab" OR "c")');
 });
 
+const titlePrompt = `Generate a concise tab title for this coding chat.
+Rules:
+- 2 to 5 words.
+- Title Case.
+- Describe the actual task, not the wording style.
+- Do not copy the user's prompt verbatim.
+- Do not inspect files or run commands.
+- Return only the title, with no quotes or punctuation.
+
+User prompt:
+hi claude`;
+
+for (const [rule, noise, keep] of [
+  ["tab_title", [titlePrompt], ["Generate a concise tab title for this coding chat and explain your choice."]],
+  ["session_naming", ["Hello from the new session!"], ["Hello from the new session! Continue the migration."]],
+  ["exact_reply", ["Reply with exactly: one", "Reply with exactly the word OK and then stop. Do not run any commands.",
+    "Reply with exactly one word: PONG", "print the word CAIRN and stop"], ["Reply with exactly the affected paths from the log."]],
+  ["greeting", ["hi", "hello", "hi gemini. lets start a new session."], ["hi gemini. lets start a new session about the release."]],
+  ["model_identity", ["is this chat gippity 5.4?", "What model are you?"], ["What model are you? I need this for the benchmark."]],
+  ["short_filler", ["hmm", "um"], ["", "fix", "pwd", "go", "y", "3", "?"]],
+] as const) {
+  test(`noise rule ${rule} rejects boilerplate but preserves real content`, () => {
+    for (const text of noise) {
+      assert.equal(isNoiseTurn({ role: "user", text }), rule, text);
+      assert.equal(isNoiseTurn({ role: "assistant", text }), null, text);
+    }
+    for (const text of keep) assert.equal(isNoiseTurn({ role: "user", text }), null, text);
+  });
+}
+
 test("tool-only turns are stored but never match a keyword search", () => {
   const { dir, db } = fixture();
   try {
@@ -76,6 +106,55 @@ test("only closed exchanges are pending a vector", () => {
   } finally { db.close(); rmSync(dir, { recursive: true }); }
 });
 
+test("incremental sync skips noise but preserves the reply and both exchange boundaries", () => {
+  const { dir, db } = fixture();
+  try {
+    const path = join(dir, "sessions", "--proj--", "s1.jsonl");
+    appendFileSync(path, [msg("a5", "assistant", "Use the shell for local automation."),
+      msg("u4", "user", "reply with exactly: sapphire"), msg("a6", "assistant", "The sapphire export failed because the path changed.")].join("\n") + "\n");
+    assert.deepEqual(syncTurns(db, { only: [path] }).noise_skipped, { exact_reply: 1 });
+    assert.deepEqual(syncTurns(db, { only: [path] }).noise_skipped, {});
+    const a6 = db.prepare("SELECT seq FROM turns WHERE entry = 'a6'").get()!;
+    assert.equal(questionFor(db, "s1", Number(a6.seq)), undefined);
+    const u3 = db.prepare("SELECT seq FROM turns WHERE entry = 'u3'").get()!;
+    assert.equal(answerFor(db, "s1", Number(u3.seq))?.entry, "a5");
+    assert.equal(pendingVectors(db, 20).find((r) => r.text.includes("bash scripts"))?.answer, "Use the shell for local automation.");
+    assert.deepEqual(searchTurns(db, ["sapphire"], { k: 5 }).map((r) => r.entry), ["a6"]);
+    writeFileSync(path, JSON.stringify({ type: "session", id: "s1" }) + "\n" + msg("u5", "user", "Keep this new question about exports") + "\n");
+    assert.equal(syncTurns(db, { only: [path] }).files_reset, 1);
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM excluded_users").get()!.n, 0);
+  } finally { db.close(); rmSync(dir, { recursive: true }); }
+});
+
+test("prune dry-run leaves v3 unchanged; migration preserves retained turns and vectors", () => {
+  const { dir, db } = fixture();
+  const path = join(dir, "turns.db");
+  try {
+    db.exec("DROP TABLE excluded_users; PRAGMA user_version = 3");
+    db.exec(`INSERT INTO turns(rowid, session, entry, seq, role, lane, path, text) VALUES
+      (100, 's1', 'u4', 7, 'user', 'operator', '/fixture', 'reply with exactly: sapphire'),
+      (101, 's1', 'a4b', 8, 'assistant', 'operator', '/fixture', 'The export is ready to verify.');
+      INSERT INTO vecs VALUES (1,'test',1,x'01'),(100,'test',1,x'01');`);
+    const readOnly = openTurnDb(path, { readOnly: true });
+    try {
+      assert.equal(pruneNoiseTurns(readOnly, { dryRun: true }).removed, 0);
+      assert.equal(readOnly.prepare("PRAGMA user_version").get()!.user_version, 3);
+      assert.deepEqual(searchTurns(readOnly, ["sapphire"], { k: 5 }).map((r) => r.entry), ["u4"]);
+    } finally { readOnly.close(); }
+    const migration = openTurnDb(path);
+    try {
+      assert.deepEqual(pruneNoiseTurns(migration), { dry_run: false, matched: 1, removed: 1, by_rule: { exact_reply: 1 } });
+      assert.equal(migration.prepare("PRAGMA user_version").get()!.user_version, SCHEMA_VERSION);
+      assert.deepEqual(migration.prepare("SELECT rowid FROM vecs").all().map((r) => r.rowid), [1]);
+      assert.deepEqual(searchTurns(migration, ["sapphire"], { k: 5 }), []);
+      assert.equal(questionFor(migration, "s1", 8), undefined);
+      assert.equal(answerFor(migration, "s1", 6), undefined);
+      assert.equal(migration.prepare("SELECT entry FROM turns WHERE rowid = 101").get()!.entry, "a4b");
+      assert.equal(pruneNoiseTurns(migration).removed, 0);
+    } finally { migration.close(); }
+  } finally { db.close(); rmSync(dir, { recursive: true }); }
+});
+
 test("VectorCache finds the nearest int8 row and refreshes rows written out of order", () => {
   const { dir, db } = fixture();
   try {
@@ -93,5 +172,8 @@ test("VectorCache finds the nearest int8 row and refreshes rows written out of o
     vc.refresh(db);
     assert.equal(vc.n, 3);
     assert.equal(vc.search(unit([0, 0, 1, 0]), 1)[0].rowid, 2);
+    db.exec("DELETE FROM vecs WHERE rowid = 2");
+    vc.refresh(db);
+    assert.equal(vc.n, 2);
   } finally { db.close(); rmSync(dir, { recursive: true }); }
 });

@@ -30,6 +30,7 @@
 //   node src/turn.ts recall "<text>"             one recall, print packets + timings
 //   node src/turn.ts stats [--json] [--last N]
 //   bun src/turn.ts eval [--json]                score fixed probes, read-only
+//   bun src/turn.ts prune [--dry-run]            exclude known boilerplate
 
 import "./env.ts";
 import type { DatabaseSync } from "node:sqlite";
@@ -40,7 +41,7 @@ import { evaluateProbes, parseProbes } from "./turn-eval.ts";
 import { loadIndex, queryIndex, tokenize, type IndexData, type RetrievedUnit } from "./relindex.ts";
 import {
   CIRCADIAN_HOME, EMBED_MODEL, TURN_DB, VectorCache, corpusSize, embedPending, embedQueryText, embedTexts,
-  answerFor, getTurns, openTurnDb, questionFor, searchTurns, syncTurns,
+  answerFor, getTurns, openTurnDb, pruneNoiseTurns, questionFor, searchTurns, syncTurns,
   type CorpusSize, type EmbedStats, type Lane, type SyncStats, type TurnRow,
 } from "./turnlog.ts";
 
@@ -627,6 +628,14 @@ async function main(argv: string[]) {
     }
     return;
   }
+  if (cmd === "prune") {
+    if (rest.some((arg) => arg !== "--dry-run")) throw new Error("usage: turn.ts prune [--dry-run]");
+    const dryRun = rest.includes("--dry-run");
+    const d = openTurnDb(TURN_DB(), { readOnly: dryRun });
+    try { console.log(JSON.stringify({ db: TURN_DB(), ...pruneNoiseTurns(d, { dryRun }) }, null, 2)); }
+    finally { d.close(); }
+    return;
+  }
   if (cmd === "index") {
     const { db: d } = getDb();
     const s = syncTurns(d);
@@ -679,7 +688,7 @@ async function main(argv: string[]) {
     for (const [k, v] of Object.entries(s.by_corpus)) console.log(`  ${k.padEnd(10)} n=${v.n}  total p50 ${v.total_p50}ms  expand p50 ${v.expand_p50.toFixed(1)}ms`);
     return;
   }
-  console.log("usage: turn.ts index | embed [--limit N] | recall <text> [--candidates] | stats [--json] [--last N] [--harness pi] | eval [--json]");
+  console.log("usage: turn.ts index | embed [--limit N] | recall <text> [--candidates] | stats [--json] [--last N] [--harness pi] | eval [--json] | prune [--dry-run]");
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

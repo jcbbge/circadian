@@ -39,3 +39,101 @@ were checked against the source database. A query hits at K when at least one
 of its exact pointers appears in the first K candidates. MRR is the mean of
 `1 / first matching rank` within the first 20 candidates, counting misses as zero.
 Mind entries and unaddressed partner excerpts do not count as pointer hits.
+
+## Brief 02 — boilerplate filter
+
+Paired M5 run (2026-12-03 CST): two copies of the same pre-prune snapshot,
+with live sync and embedding catch-up disabled for the candidate comparison.
+The same 24 eval probes had zero query-embedding errors in both runs. Every
+probe retained its exact before rank or miss, and all 48 expected pointers
+were still present in the live DB after prune.
+
+| Kind | Hits @10 / @20 (before → after) | Recall@10 / @20 (before → after) | MRR (before → after) |
+|---|---|---|---|
+| Overall | 7 / 7 → 7 / 7 | 29.2% / 29.2% → 29.2% / 29.2% | 0.292 → 0.292 |
+| Exact | 3 / 3 → 3 / 3 | 50.0% / 50.0% → 50.0% / 50.0% | 0.500 → 0.500 |
+| Voice typo | 1 / 1 → 1 / 1 | 16.7% / 16.7% → 16.7% / 16.7% | 0.167 → 0.167 |
+| Paraphrase | 0 / 0 → 0 / 0 | 0% / 0% → 0% / 0% | 0.000 → 0.000 |
+| Old | 3 / 3 → 3 / 3 | 50.0% / 50.0% → 50.0% / 50.0% | 0.500 → 0.500 |
+
+`turn.ts recall "why is quinn returning zero items when picking passages" --candidates`:
+11 of 16 turn candidates matched the new rules before, versus **0 of 16** after,
+including on the live DB. The replacement candidates were not necessarily relevant;
+this filter did not improve the fixed-probe recall score.
+
+| Rule | Dry-run matches | Live removals |
+|---|---:|---:|
+| `greeting` | 575 | 575 |
+| `exact_reply` | 253 | 253 |
+| `session_naming` | 53 | 53 |
+| `tab_title` | 1 | 1 |
+| `model_identity` | 1 | 1 |
+| `short_filler` | 0 | 0 |
+| **Total** | **883** | **883** |
+
+Manual spot check: **0 false positives in 30 rows**. The sample covered distinct
+text values (12 greetings, 15 exact replies, one session naming, one tab title,
+one model identity), not just repeats of `hello`. Audited rowids:
+`5737, 7650, 40509, 33622, 5963, 6216, 28251, 28940, 28942, 5971, 28944,
+64323, 43695, 28946, 29240, 1653, 6092, 42012, 5987, 1, 42016, 44974, 44976,
+6028, 5993, 30159, 29404, 11518, 29406, 26454`.
+
+Live DB: **66,580 → 65,697** turns and **6,045 → 5,162** vectors. The migration
+left zero orphan vectors and removed zero assistant rows. Follow-up dry run:
+0 matches; SQLite `quick_check`: `ok`. The verified backup,
+`~/circadian/turns/brief-02-check/pre-prune-live.db`, was removed after verification.
+Prune updates v3 to v4 in place: it retains sync offsets and unaffected vectors.
+An excluded user turn leaves only a sequence boundary in the index so retained
+assistant text is not paired with the wrong question. Source session history is unchanged.
+
+### Pre-prune corpus survey
+
+Top 30 exact values grouped by role and text, with alphabetical tie-breaks;
+`…` marks a truncated display, not a grouping rule.
+
+| Role | Text | Count |
+|---|---|---:|
+| assistant | (empty; tool-only rows) | 48,506 |
+| assistant | `one` | 646 |
+| user | `hello` | 538 |
+| assistant | `two` | 160 |
+| assistant | `seed reply` | 106 |
+| user | `again` | 106 |
+| user | `seed` | 106 |
+| user | `reply with exactly: one` | 71 |
+| user | `y` | 58 |
+| user | `reply with exactly: two` | 54 |
+| assistant | `fork reply` | 53 |
+| assistant | `hello reply` | 53 |
+| assistant | `root reply` | 53 |
+| assistant | `switch reply` | 53 |
+| assistant | `target reply` | 53 |
+| user | `Hello from the new session!` | 53 |
+| user | `fork callback message` | 53 |
+| user | `other` | 53 |
+| user | `root` | 53 |
+| user | `switch callback message` | 53 |
+| user | `target` | 53 |
+| user | `print the word CAIRN and stop` | 46 |
+| assistant | `CAIRN` | 39 |
+| assistant | `alpha` | 37 |
+| user | `reply with exactly: alpha` | 37 |
+| user | `New intercom message above.` | 29 |
+| user | `Finish the work: make sure php artisan test passes. Then reply with a bullet list of …` | 25 |
+| assistant | `beta` | 24 |
+| user | `hi` | 24 |
+| user | `reply with exactly: beta` | 24 |
+
+| Characters | User rows | Assistant rows |
+|---|---:|---:|
+| 0 | 0 | 48,506 |
+| 1–3 | 142 | 824 |
+| 4–10 | 1,062 | 351 |
+| 11–23 | 473 | 225 |
+| 24–30 | 339 | 65 |
+| 31–60 | 394 | 548 |
+| 61+ | 3,638 | 10,013 |
+
+Even the 1–3 character bucket includes commands (`fix`, `pwd`) and selections
+(`y`, `3`). The three-character noise floor is limited to an explicit list of
+hesitations (`uh`, `um`, `hm`, `hmm`), not all text in the bucket.

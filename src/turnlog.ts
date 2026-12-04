@@ -1,8 +1,9 @@
 // turnlog.ts — the raw log layer: every Pi turn, verbatim, searchable.
 //
 // Bitter-lesson half (Kumar): nothing is compressed at write time. Each user
-// and assistant message in ~/.pi/agent/sessions is one row, kept word for
-// word, with a pointer back to its session file and entry id.
+// and assistant message in ~/.pi/agent/sessions is a potential row, with
+// a pointer back to its session file and entry id. Known boilerplate is
+// left in the source transcript, not indexed.
 //
 // One substrate, many lenses: every row carries `lane` (operator | worker,
 // from provenance.ts's drone-opening judgment) and `project` (the session
@@ -40,7 +41,33 @@ const MAX_ROW_CHARS = 24_000;
 
 export type Lane = "operator" | "worker" | "unknown";
 
+// Match whole prompts, not keywords: a greeting or model question can
+// introduce a real task. Do not apply a blanket floor to short commands.
+const MODEL_NAME = "(?:pi|claude|gemini|codex|chat ?gpt|chat gippity|gpt(?:-[\\d.]+)?|qwen)";
+const NOISE_PATTERNS = {
+  tab_title: /^generate a concise tab title for this coding chat\. rules: - 2 to 5 words\. - title case\. - describe the actual task, not the wording style\. - do not copy the user's prompt verbatim\. - do not inspect files or run commands\. - return only the title, with no quotes(?: or punctuation\. user prompt: .+|\.?)$/i,
+  session_naming: /^hello from the new session[.!]?$/i,
+  exact_reply: /^(?:(?:reply with|say) exactly(?::| one word:| the word) (?:[\w-]+|(?:sagt wait-report|agnt echo-ping) done)(?: and then stop\. do not run any commands\.)?|print the word cairn and stop)[.!]?$/i,
+  greeting: new RegExp(`^(?:hi|hello|hey|yo)(?:[, ]+${MODEL_NAME})?(?:[,.!] let'?s start a new session)?[.!]?$`, "i"),
+  model_identity: new RegExp(`^(?:what model are you|(?:is this|are you) ${MODEL_NAME}(?: [\\d.]+)?)\\??$`, "i"),
+  // A three-character floor for non-lexical hesitation only; even a
+  // one-character selection or a short command can carry real intent.
+  short_filler: /^(?:uh|um|hm|hmm)$/i,
+};
+type NoiseRule = keyof typeof NOISE_PATTERNS;
+type NoiseCounts = Partial<Record<NoiseRule, number>>;
+/** Rule name, or null. Assistant prose and tool-only messages are retained. */
+export function isNoiseTurn(row: Pick<TurnRow, "role" | "text">): NoiseRule | null {
+  if (row.role !== "user") return null;
+  const text = row.text.trim().replace(/\s+/g, " ");
+  for (const rule of Object.keys(NOISE_PATTERNS) as NoiseRule[]) {
+    if (NOISE_PATTERNS[rule].test(text)) return rule;
+  }
+  return null;
+}
+
 export interface SyncStats {
+  noise_skipped: NoiseCounts;
   files_seen: number;
   files_changed: number;
   files_reset: number;
@@ -66,7 +93,10 @@ export interface TurnRow {
   tools: string;
 }
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
+const REBUILD_BELOW_VERSION = 3;
+// Retain only exchange boundaries, not the text of excluded messages.
+const NOISE_BOUNDARIES = "TABLE IF NOT EXISTS excluded_users (session TEXT NOT NULL, seq INTEGER NOT NULL, path TEXT NOT NULL, PRIMARY KEY(session, seq)) WITHOUT ROWID";
 const ROW_COLS = "t.rowid, t.session, t.entry, t.seq, t.ts, t.role, t.lane, t.project, t.path, t.text, t.tools";
 
 const require = createRequire(import.meta.url);
@@ -76,14 +106,19 @@ export function openTurnDb(path = TURN_DB(), { readOnly = false } = {}): Databas
   const db: DatabaseSync = process.versions.bun
     ? new (require("bun:sqlite").Database)(path, { readonly: readOnly, strict: true })
     : new (require("node:sqlite").DatabaseSync)(path, { readOnly });
-  if (readOnly) return db;
-  db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
   const version = Number((db.prepare("PRAGMA user_version").get() as any).user_version);
-  if (version < SCHEMA_VERSION) {
+  if (readOnly) {
+    // Pre-prune evals also use the exchange queries; do not change the DB.
+    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'excluded_users'").get()) db.exec(`CREATE TEMP ${NOISE_BOUNDARIES}`);
+    return db;
+  }
+  db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
+  if (version < REBUILD_BELOW_VERSION) {
     // Derived data: drop and rebuild from the session files.
     db.exec(`
       DROP TRIGGER IF EXISTS turns_ai; DROP TRIGGER IF EXISTS turns_ad;
       DROP TABLE IF EXISTS turns_fts; DROP TABLE IF EXISTS vecs; DROP TABLE IF EXISTS turns; DROP TABLE IF EXISTS files;
+      DROP TABLE IF EXISTS excluded_users;
     `);
   }
   db.exec(`
@@ -109,8 +144,38 @@ export function openTurnDb(path = TURN_DB(), { readOnly = false } = {}): Databas
     END;
     CREATE TABLE IF NOT EXISTS vecs (rowid INTEGER PRIMARY KEY, model TEXT NOT NULL, dims INTEGER NOT NULL, v BLOB NOT NULL);
   `);
-  db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+  db.exec(`CREATE ${NOISE_BOUNDARIES}`);
+  // Existing v3 data is migrated by explicit prune, not by opening it.
+  if (version < REBUILD_BELOW_VERSION) db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   return db;
+}
+
+function recordExclusion(db: DatabaseSync) {
+  return db.prepare("INSERT OR IGNORE INTO excluded_users(session,seq,path) VALUES(?,?,?)");
+}
+
+export function pruneNoiseTurns(db: DatabaseSync, { dryRun = false } = {}) {
+  const by_rule: NoiseCounts = {};
+  let matched = 0;
+  db.exec(dryRun ? "BEGIN" : "BEGIN IMMEDIATE");
+  try {
+    const exclude = dryRun ? null : recordExclusion(db);
+    const remove = dryRun ? null : db.prepare("DELETE FROM turns WHERE rowid = ?");
+    // Materialize first: mutating a table while iterating its cursor may skip rows.
+    const rows = db.prepare("SELECT rowid, session, seq, path, role, text FROM turns WHERE role = 'user' AND text != ''").all() as unknown as Pick<TurnRow, "rowid" | "session" | "seq" | "path" | "role" | "text">[];
+    for (const row of rows) {
+      const rule = isNoiseTurn(row);
+      if (!rule) continue;
+      by_rule[rule] = (by_rule[rule] ?? 0) + 1;
+      matched++;
+      exclude?.run(row.session, row.seq, row.path);
+      remove?.run(row.rowid); // trigger removes FTS and vector entries
+    }
+    if (!dryRun && Number((db.prepare("PRAGMA user_version").get() as any).user_version) < SCHEMA_VERSION)
+      db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+    db.exec("COMMIT");
+  } catch (err) { db.exec("ROLLBACK"); throw err; }
+  return { dry_run: dryRun, matched, removed: dryRun ? 0 : matched, by_rule };
 }
 
 function sessionFiles(root: string): string[] {
@@ -177,10 +242,12 @@ export function syncTurns(db: DatabaseSync, opts: { root?: string; only?: string
   const putTurn = db.prepare(
     "INSERT OR IGNORE INTO turns(session,entry,seq,ts,role,lane,project,path,text,tools) VALUES(?,?,?,?,?,?,?,?,?,?)",
   );
+  const exclude = recordExclusion(db);
   const dropPath = db.prepare("DELETE FROM turns WHERE path = ?");
+  const dropExclusions = db.prepare("DELETE FROM excluded_users WHERE path = ?");
   const relane = db.prepare("UPDATE turns SET lane = ? WHERE session = ?");
 
-  const stats: SyncStats = { files_seen: files.length, files_changed: 0, files_reset: 0, rows_added: 0, bytes_read: 0, scan_ms: 0, read_ms: 0, write_ms: 0, total_ms: 0 };
+  const stats: SyncStats = { noise_skipped: {}, files_seen: files.length, files_changed: 0, files_reset: 0, rows_added: 0, bytes_read: 0, scan_ms: 0, read_ms: 0, write_ms: 0, total_ms: 0 };
   const changed: { path: string; size: number; prior: any }[] = [];
   for (const path of files) {
     let size: number;
@@ -207,6 +274,7 @@ export function syncTurns(db: DatabaseSync, opts: { root?: string; only?: string
     const chunk = buf.subarray(0, lastNl + 1).toString("utf8");
     stats.bytes_read += lastNl + 1;
     const rows: any[][] = [];
+    const excluded: [string, number][] = [];
     let laneDecided = lane !== "unknown";
     for (const line of chunk.split("\n")) {
       if (!line) continue;
@@ -219,13 +287,21 @@ export function syncTurns(db: DatabaseSync, opts: { root?: string; only?: string
       const { text, tools } = messageParts(r.message);
       if (!text && !tools) continue;
       if (!laneDecided && role === "user" && text) { lane = isDroneOpening(text) ? "worker" : "operator"; laneDecided = true; }
-      rows.push([session ?? path, r.id, seq++, r.timestamp ?? null, role, lane, project, path, clip(text), tools]);
+      const rowSeq = seq++;
+      const rule = isNoiseTurn({ role, text });
+      if (rule) {
+        stats.noise_skipped[rule] = (stats.noise_skipped[rule] ?? 0) + 1;
+        excluded.push([session ?? path, rowSeq]);
+        continue;
+      }
+      rows.push([session ?? path, r.id, rowSeq, r.timestamp ?? null, role, lane, project, path, clip(text), tools]);
     }
     stats.read_ms += performance.now() - tr;
     const tw = performance.now();
     db.exec("BEGIN");
     try {
-      if (reset) dropPath.run(path);
+      if (reset) { dropPath.run(path); dropExclusions.run(path); }
+      for (const [id, rowSeq] of excluded) exclude.run(id, rowSeq, path);
       for (const row of rows) {
         const res = putTurn.run(...row);
         stats.rows_added += Number(res.changes);
@@ -293,10 +369,15 @@ export function getTurns(db: DatabaseSync, rowids: number[]): TurnRow[] {
 
 /** The user message an agent turn was answering. */
 export function questionFor(db: DatabaseSync, session: string, seq: number): TurnRow | undefined {
-  return db.prepare(`SELECT ${ROW_COLS} FROM turns t WHERE t.session = ? AND t.seq < ? AND t.role = 'user' AND t.text != '' ORDER BY t.seq DESC LIMIT 1`).get(session, seq) as any;
+  return db.prepare(`SELECT ${ROW_COLS} FROM turns t, (SELECT ? AS session, ? AS seq) a
+    WHERE t.session = a.session AND t.seq < a.seq AND t.role = 'user' AND t.text != ''
+    AND t.seq > COALESCE((SELECT MAX(x.seq) FROM excluded_users x WHERE x.session = a.session AND x.seq < a.seq), -1)
+    ORDER BY t.seq DESC LIMIT 1`).get(session, seq) as TurnRow | undefined ?? undefined;
 }
 
-const NEXT_USER = "COALESCE((SELECT MIN(u.seq) FROM turns u WHERE u.session = t.session AND u.seq > t.seq AND u.role = 'user' AND u.text != ''), 1e18)";
+const NEXT_USER = `MIN(
+  COALESCE((SELECT MIN(u.seq) FROM turns u WHERE u.session = t.session AND u.seq > t.seq AND u.role = 'user' AND u.text != ''), 1e18),
+  COALESCE((SELECT MIN(x.seq) FROM excluded_users x WHERE x.session = t.session AND x.seq > t.seq), 1e18))`;
 
 /** The agent's final prose answer to a user message: the last assistant prose
  * before the next user message. */
@@ -304,7 +385,7 @@ export function answerFor(db: DatabaseSync, session: string, userSeq: number): T
   return db.prepare(
     `SELECT ${ROW_COLS.replace(/t\./g, "a.")} FROM turns a, (SELECT ? AS session, ? AS seq) t ` +
       `WHERE a.session = t.session AND a.seq > t.seq AND a.seq < ${NEXT_USER} AND a.role = 'assistant' AND a.text != '' ORDER BY a.seq DESC LIMIT 1`,
-  ).get(session, userSeq) as any;
+  ).get(session, userSeq) as TurnRow | undefined ?? undefined;
 }
 
 // ---------------------------------------------------------------- vectors
@@ -432,9 +513,9 @@ export class VectorCache {
   /** Load rows not yet in memory. Returns how many were added. */
   refresh(db: DatabaseSync): number {
     const rows = db.prepare("SELECT rowid, v FROM vecs WHERE rowid > ? AND dims = ? ORDER BY rowid").all(this.maxRowid, this.dims) as any[];
-    // Rows embedded out of rowid order (newest-first backfill) can sit below maxRowid.
+    // A backfill can add rows below maxRowid; prune can delete cached rows.
     const missing = this.n ? (db.prepare("SELECT COUNT(*) AS c FROM vecs WHERE dims = ?").get(this.dims) as any).c - this.n - rows.length : 0;
-    if (missing > 0) return this.reload(db);
+    if (missing !== 0) return this.reload(db);
     if (!rows.length) return 0;
     this.append(rows);
     return rows.length;
