@@ -24,8 +24,9 @@
 // ("excellent. next steps") embeds close to everything; with its answer it is
 // about something. Older databases are rebuilt: derived data.
 
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import { closeSync, mkdirSync, openSync, readSync, readdirSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { isDroneOpening } from "./provenance.ts";
@@ -68,9 +69,14 @@ export interface TurnRow {
 export const SCHEMA_VERSION = 3;
 const ROW_COLS = "t.rowid, t.session, t.entry, t.seq, t.ts, t.role, t.lane, t.project, t.path, t.text, t.tools";
 
-export function openTurnDb(path = TURN_DB()): DatabaseSync {
-  mkdirSync(join(path, ".."), { recursive: true });
-  const db = new DatabaseSync(path);
+const require = createRequire(import.meta.url);
+
+export function openTurnDb(path = TURN_DB(), { readOnly = false } = {}): DatabaseSync {
+  if (!readOnly) mkdirSync(join(path, ".."), { recursive: true });
+  const db: DatabaseSync = process.versions.bun
+    ? new (require("bun:sqlite").Database)(path, { readonly: readOnly, strict: true })
+    : new (require("node:sqlite").DatabaseSync)(path, { readOnly });
+  if (readOnly) return db;
   db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
   const version = Number((db.prepare("PRAGMA user_version").get() as any).user_version);
   if (version < SCHEMA_VERSION) {

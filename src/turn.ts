@@ -29,12 +29,14 @@
 //   node src/turn.ts embed [--limit N]           embed turns that have no vector yet
 //   node src/turn.ts recall "<text>"             one recall, print packets + timings
 //   node src/turn.ts stats [--json] [--last N]
+//   bun src/turn.ts eval [--json]                score fixed probes, read-only
 
 import "./env.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { appendFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { emit } from "./obs.ts";
+import { evaluateProbes, parseProbes } from "./turn-eval.ts";
 import { loadIndex, queryIndex, tokenize, type IndexData, type RetrievedUnit } from "./relindex.ts";
 import {
   CIRCADIAN_HOME, EMBED_MODEL, TURN_DB, VectorCache, corpusSize, embedPending, embedQueryText, embedTexts,
@@ -329,7 +331,7 @@ function writeRecord(rec: TurnRecord): void {
   else emit({ ...base, outcome: rec.outcome, cause: rec.cause, next_action: "Read logs/turn.jsonl for this turn_id; check the local model on :10240, TypeSafe and the turn db." }, quiet);
 }
 
-async function vectorHits(d: DatabaseSync, input: TurnInput, spans: Record<string, number>, rec: TurnRecord): Promise<Map<number, number>> {
+async function vectorHits(d: DatabaseSync, input: TurnInput, spans: Record<string, number>, rec: Pick<TurnRecord, "lens" | "retrieval">): Promise<Map<number, number>> {
   const out = new Map<number, number>();
   let t = performance.now();
   if (!vloaded) { vcache.reload(d); vloaded = true; } else vcache.refresh(d);
@@ -363,6 +365,85 @@ async function vectorHits(d: DatabaseSync, input: TurnInput, spans: Record<strin
   return out;
 }
 
+const emptyRetrieval = (): TurnRecord["retrieval"] => ({
+  lex: 0, vec: 0, both: 0, lex_only: 0, vec_only: 0, vec_ok: false, vec_rows_in_memory: 0,
+});
+
+async function expand(
+  d: DatabaseSync,
+  input: TurnInput,
+  rec: Pick<TurnRecord, "lens" | "retrieval" | "terms" | "candidates" | "spans">,
+  cands: Candidate[],
+): Promise<number> {
+  const { spans, lens } = rec;
+  const lap = (name: string, from: number) => { spans[name] = Math.round((performance.now() - from) * 10) / 10; };
+  // 2. expand: keyword and meaning, fused by reciprocal rank
+  let t = performance.now();
+  const terms = queryTerms(input.prompt, input.previous);
+  rec.terms = terms.length;
+  const scope = { excludeSession: input.session, project: lens.startsWith("project:") ? input.cwd : undefined };
+  const lex = searchTurns(d, terms, { k: K_LEX, ...scope });
+  lap("fts_ms", t);
+
+  const vec = await vectorHits(d, input, spans, rec);
+
+  t = performance.now();
+  const fused = new Map<number, { score: number; lex: boolean; vec: boolean; cos?: number }>();
+  lex.forEach((r, i) => fused.set(r.rowid, { score: W_LEX / (RRF_K + i + 1), lex: true, vec: false }));
+  [...vec.entries()].forEach(([rowid, cos], i) => {
+    const f = fused.get(rowid) ?? { score: 0, lex: false, vec: false };
+    f.score += W_VEC / (RRF_K + i + 1); f.vec = true; f.cos = cos;
+    fused.set(rowid, f);
+  });
+  const rows = new Map(getTurns(d, [...fused.keys()]).map((r) => [r.rowid, r]));
+  const ranked = [...fused.entries()]
+    .map(([rowid, f]) => ({ row: rows.get(rowid)!, ...f, score: f.score * (W_ROLE[rows.get(rowid)?.role ?? ""] ?? 1) }))
+    .filter((x) => x.row)
+    .sort((a, b) => b.score - a.score);
+  const r = rec.retrieval;
+  r.lex = lex.length; r.vec = vec.size;
+  for (const x of fused.values()) { if (x.lex && x.vec) r.both++; else if (x.lex) r.lex_only++; else r.vec_only++; }
+  r.cos_top = vec.size ? Math.round(Math.max(...vec.values()) * 1000) / 1000 : undefined;
+  lap("fuse_ms", t);
+
+  t = performance.now();
+  const seen = new Set<string>();
+  for (const x of ranked) {
+    if (cands.length >= K_TURNS) break;
+    const row: TurnRow = x.row;
+    // One candidate per exchange: a user message and the answer it got.
+    const partnerRow = row.role === "assistant" ? questionFor(d, row.session, row.seq) : answerFor(d, row.session, row.seq);
+    const key = `${row.session}:${row.role === "user" ? row.seq : partnerRow?.seq ?? row.seq}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cands.push({
+      n: cands.length + 1, ptr: `pi:${row.session}#${row.entry}`, source: "turn", role: row.role,
+      date: row.ts?.slice(0, 10) ?? null, project: row.project, lane: row.lane,
+      text: clipOne(row.text, SNIPPET_CHARS),
+      partner: partnerRow ? { role: partnerRow.role, text: clipOne(partnerRow.text, PARTNER_CHARS) } : undefined,
+      score: Math.round(x.score * 1e5) / 1e5, via: x.lex && x.vec ? "both" : x.lex ? "lex" : "vec", cos: x.cos,
+    });
+  }
+  rec.candidates.turns = cands.length;
+  lap("hop_ms", t);
+  const sentCos = cands.map((c) => c.cos).filter((c): c is number => typeof c === "number");
+  if (sentCos.length) r.cos_mean_sent = Math.round((sentCos.reduce((a, b) => a + b, 0) / sentCos.length) * 1000) / 1000;
+
+  t = performance.now();
+  const m = getMind();
+  spans.mind_load_ms = Math.round(m.load_ms * 10) / 10;
+  let mindHits: RetrievedUnit[] = [];
+  if (m.index && terms.length) mindHits = queryIndex(m.index, input.prompt + "\n" + (input.previous ?? "").slice(-800), { k: K_MIND });
+  for (const u of mindHits) {
+    const unit = m.index!.units.find((x) => x.id === u.id);
+    cands.push({ n: cands.length + 1, ptr: `mind:${u.id}`, source: "mind", date: u.date, text: clipOne(unit?.text.replace(/^---[\s\S]*?---\s*/m, "") ?? u.snippet, SNIPPET_CHARS), score: u.score, via: "mind" });
+  }
+  rec.candidates.mind = mindHits.length;
+  lap("mind_ms", t);
+
+  return m.index?.units.length ?? 0;
+}
+
 export async function runTurn(input: TurnInput): Promise<{ record: TurnRecord; packet: string; candidates: Candidate[] }> {
   const t0 = performance.now();
   const spans: Record<string, number> = {};
@@ -377,7 +458,7 @@ export async function runTurn(input: TurnInput): Promise<{ record: TurnRecord; p
     turn_id: `turn-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
     harness: input.harness ?? "pi", mode: input.mode, session: input.session, cwd: input.cwd, lane, lens,
     outcome: "ok", prompt_chars: input.prompt.length, terms: 0, spans,
-    retrieval: { lex: 0, vec: 0, both: 0, lex_only: 0, vec_only: 0, vec_ok: false, vec_rows_in_memory: 0 },
+    retrieval: emptyRetrieval(),
     candidates: { turns: 0, mind: 0, sent: 0, sent_chars: 0 },
     picker: PICKER, picks: [], packet: { picker: PICKER, items: 0, chars: 0 }, rss_mb: 0,
   };
@@ -396,72 +477,11 @@ export async function runTurn(input: TurnInput): Promise<{ record: TurnRecord; p
     rec.sync = { ...sync, full };
     lap("sync_ms", t);
 
-    // 2. expand: keyword and meaning, fused by reciprocal rank
-    t = performance.now();
-    const terms = queryTerms(input.prompt, input.previous);
-    rec.terms = terms.length;
-    const scope = { excludeSession: input.session, project: lens.startsWith("project:") ? input.cwd : undefined };
-    const lex = searchTurns(d, terms, { k: K_LEX, ...scope });
-    lap("fts_ms", t);
-
-    const vec = await vectorHits(d, input, spans, rec);
-
-    t = performance.now();
-    const fused = new Map<number, { score: number; lex: boolean; vec: boolean; cos?: number }>();
-    lex.forEach((r, i) => fused.set(r.rowid, { score: W_LEX / (RRF_K + i + 1), lex: true, vec: false }));
-    [...vec.entries()].forEach(([rowid, cos], i) => {
-      const f = fused.get(rowid) ?? { score: 0, lex: false, vec: false };
-      f.score += W_VEC / (RRF_K + i + 1); f.vec = true; f.cos = cos;
-      fused.set(rowid, f);
-    });
-    const rows = new Map(getTurns(d, [...fused.keys()]).map((r) => [r.rowid, r]));
-    const ranked = [...fused.entries()]
-      .map(([rowid, f]) => ({ row: rows.get(rowid)!, ...f, score: f.score * (W_ROLE[rows.get(rowid)?.role ?? ""] ?? 1) }))
-      .filter((x) => x.row)
-      .sort((a, b) => b.score - a.score);
+    const mindUnits = await expand(d, input, rec, cands);
     const r = rec.retrieval;
-    r.lex = lex.length; r.vec = vec.size;
-    for (const x of fused.values()) { if (x.lex && x.vec) r.both++; else if (x.lex) r.lex_only++; else r.vec_only++; }
-    r.cos_top = vec.size ? Math.round(Math.max(...vec.values()) * 1000) / 1000 : undefined;
-    lap("fuse_ms", t);
 
     t = performance.now();
-    const seen = new Set<string>();
-    for (const x of ranked) {
-      if (cands.length >= K_TURNS) break;
-      const row: TurnRow = x.row;
-      // One candidate per exchange: a user message and the answer it got.
-      const partnerRow = row.role === "assistant" ? questionFor(d, row.session, row.seq) : answerFor(d, row.session, row.seq);
-      const key = `${row.session}:${row.role === "user" ? row.seq : partnerRow?.seq ?? row.seq}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      cands.push({
-        n: cands.length + 1, ptr: `pi:${row.session}#${row.entry}`, source: "turn", role: row.role,
-        date: row.ts?.slice(0, 10) ?? null, project: row.project, lane: row.lane,
-        text: clipOne(row.text, SNIPPET_CHARS),
-        partner: partnerRow ? { role: partnerRow.role, text: clipOne(partnerRow.text, PARTNER_CHARS) } : undefined,
-        score: Math.round(x.score * 1e5) / 1e5, via: x.lex && x.vec ? "both" : x.lex ? "lex" : "vec", cos: x.cos,
-      });
-    }
-    rec.candidates.turns = cands.length;
-    lap("hop_ms", t);
-    const sentCos = cands.map((c) => c.cos).filter((c): c is number => typeof c === "number");
-    if (sentCos.length) r.cos_mean_sent = Math.round((sentCos.reduce((a, b) => a + b, 0) / sentCos.length) * 1000) / 1000;
-
-    t = performance.now();
-    const m = getMind();
-    spans.mind_load_ms = Math.round(m.load_ms * 10) / 10;
-    let mindHits: RetrievedUnit[] = [];
-    if (m.index && terms.length) mindHits = queryIndex(m.index, input.prompt + "\n" + (input.previous ?? "").slice(-800), { k: K_MIND });
-    for (const u of mindHits) {
-      const unit = m.index!.units.find((x) => x.id === u.id);
-      cands.push({ n: cands.length + 1, ptr: `mind:${u.id}`, source: "mind", date: u.date, text: clipOne(unit?.text.replace(/^---[\s\S]*?---\s*/m, "") ?? u.snippet, SNIPPET_CHARS), score: u.score, via: "mind" });
-    }
-    rec.candidates.mind = mindHits.length;
-    lap("mind_ms", t);
-
-    t = performance.now();
-    rec.corpus = { ...corpusSize(d), mind_units: m.index?.units.length ?? 0 };
+    rec.corpus = { ...corpusSize(d), mind_units: mindUnits };
     lap("corpus_ms", t);
 
     rec.candidates.sent = cands.length;
@@ -569,9 +589,44 @@ export function stats(records: TurnRecord[]) {
   return { n: records.length, outcomes, spans: bySpan, by_corpus: buckets, packet_items_p50: pct(items, 50), pickers, retrieval };
 }
 
+// ---------------------------------------------------------------- eval
+async function runEval() {
+  const t = performance.now();
+  const probes = parseProbes(readFileSync(new URL("../fixtures/turn-eval.jsonl", import.meta.url), "utf8"));
+  const d = openTurnDb(TURN_DB(), { readOnly: true });
+  try {
+    // Pin the corpus for the run, even if a shadow session appends concurrently.
+    d.exec("BEGIN");
+    const corpus = corpusSize(d);
+    const scores = await evaluateProbes(probes, async (prompt) => {
+      const rec = { lens: "all", retrieval: emptyRetrieval(), spans: {}, terms: 0,
+        candidates: { turns: 0, mind: 0, sent: 0, sent_chars: 0 } };
+      const cands: Candidate[] = [];
+      await expand(d, { prompt, mode: "cli", lane: "operator" }, rec, cands);
+      return { pointers: cands.map((c) => c.ptr), vector_error: rec.retrieval.vec_error };
+    });
+    return { corpus, ...scores, total_ms: Math.round(performance.now() - t) };
+  } finally { d.close(); }
+}
+
 // ---------------------------------------------------------------- CLI
 async function main(argv: string[]) {
   const [cmd, ...rest] = argv;
+  if (cmd === "eval") {
+    const report = await runEval();
+    if (rest.includes("--json")) { console.log(JSON.stringify(report, null, 2)); return; }
+    console.log(`turn recall eval: ${report.corpus.turns} turns, ${report.corpus.vectors} vectors; ${(report.total_ms / 1000).toFixed(2)}s`);
+    console.log("kind          n  recall@10   recall@20     MRR  vector errors");
+    const cell = (n: number | null) => n === null ? "—" : n.toFixed(3);
+    for (const [kind, s] of Object.entries({ overall: report.overall, ...report.by_kind })) {
+      console.log(`${kind.padEnd(12)} ${String(s.n).padStart(2)}  ${cell(s.recall_at_10).padStart(9)}   ${cell(s.recall_at_20).padStart(9)}  ${cell(s.mrr).padStart(6)}  ${String(s.vector_errors).padStart(13)}`);
+    }
+    for (const p of report.probes) {
+      const result = p.rank === null ? "miss" : `hit #${p.rank} ${p.matched}`;
+      console.log(`${p.kind.padEnd(12)} ${result}: ${p.query}${p.vector_error ? ` [vectors: ${p.vector_error}]` : ""}`);
+    }
+    return;
+  }
   if (cmd === "index") {
     const { db: d } = getDb();
     const s = syncTurns(d);
@@ -624,7 +679,7 @@ async function main(argv: string[]) {
     for (const [k, v] of Object.entries(s.by_corpus)) console.log(`  ${k.padEnd(10)} n=${v.n}  total p50 ${v.total_p50}ms  expand p50 ${v.expand_p50.toFixed(1)}ms`);
     return;
   }
-  console.log("usage: turn.ts index | embed [--limit N] | recall <text> [--candidates] | stats [--json] [--last N] [--harness pi]");
+  console.log("usage: turn.ts index | embed [--limit N] | recall <text> [--candidates] | stats [--json] [--last N] [--harness pi] | eval [--json]");
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
