@@ -77,7 +77,8 @@ const K_TURNS = 16;              // turn candidates sent to a picker
 const K_MIND = 4;                // + mind units: 20 total, Jev's per-call limit
 const K_PACKET = 6;              // most a packet carries
 const RRF_K = 60;
-const W_LEX = 1.0, W_VEC = 1.3;  // meaning counts for more: voice typos break words
+// Equal weights keep a vector-only hit from beating an equal-rank lexical hit of the same role.
+const W_LEX = 1.0, W_VEC = 1.0;
 const W_ROLE: Record<string, number> = { user: 1.0, assistant: 0.85 };
 const SNIPPET_CHARS = 700;
 const PARTNER_CHARS = 220;
@@ -371,7 +372,7 @@ const emptyRetrieval = (): TurnRecord["retrieval"] => ({
   lex: 0, vec: 0, both: 0, lex_only: 0, vec_only: 0, vec_ok: false, vec_rows_in_memory: 0,
 });
 
-async function expand(
+export async function expand(
   d: DatabaseSync,
   input: TurnInput,
   rec: Pick<TurnRecord, "lens" | "retrieval" | "terms" | "candidates" | "spans">,
@@ -401,7 +402,7 @@ async function expand(
   const ranked = [...fused.entries()]
     .map(([rowid, f]) => ({ row: rows.get(rowid)!, ...f, score: f.score * (W_ROLE[rows.get(rowid)?.role ?? ""] ?? 1) }))
     .filter((x) => x.row)
-    .sort((a, b) => b.score - a.score);
+    .sort((a, b) => b.score - a.score); // Stable sort keeps lexical hits first on ties (inserted first).
   const r = rec.retrieval;
   r.lex = lex.length; r.vec = vec.size;
   for (const x of fused.values()) { if (x.lex && x.vec) r.both++; else if (x.lex) r.lex_only++; else r.vec_only++; }

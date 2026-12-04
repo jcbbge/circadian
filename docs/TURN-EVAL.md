@@ -208,3 +208,72 @@ no backfill running and were excluded from the paired comparison. Recall@20
 rose from 29.2% to 66.7%, but MRR fell: the larger vector corpus found more
 acceptable passages without consistently ranking them first. The fixed probes
 and ranking code were not changed.
+
+## Brief 03b — exact matches first
+
+Paired M5 eval, 2026-12-04 CST (Bun 1.3.14), on one read-only copy of the
+live index: 65,578 turns, 16,909 prose rows, 16,903 vectors. The `43bd794`
+ranker reproduced Brief 03's reported scores in 7.13 s; the final run took
+4.80 s. Each run used the same 24 fixed probes and had zero embedding errors.
+
+| Kind | Hits @10 (before → after) | Hits @20 (before → after) | MRR (before → after) |
+|---|---:|---:|---:|
+| Overall | 9/24 → 21/24 | 16/24 → 21/24 | 0.249 → 0.577 |
+| Exact | 3/6 → 6/6 | 5/6 → 6/6 | 0.231 → 0.667 |
+| Voice typo | 2/6 → 6/6 | 6/6 → 6/6 | 0.233 → 0.792 |
+| Paraphrase | 1/6 → 4/6 | 2/6 → 4/6 | 0.032 → 0.302 |
+| Old | 3/6 → 5/6 | 3/6 → 5/6 | 0.500 → 0.548 |
+
+All 16 baseline hits stayed in the first 20. The five new hits were one exact,
+two paraphrase and two old probes.
+
+### Diagnosis before changing the ranker
+
+L/V/S = lexical rank / vector rank / fused score after the role multiplier;
+`–` means absent from that branch's top 24. The two expected pointers belong
+to one exchange. Counts of rows ahead are after exchange deduplication and
+within the turn-candidate cap of 16. The last column identifies the top row
+and gives its L/V/S; probe names are shortened.
+
+| Exact probe | Expected user L/V/S | Expected reply L/V/S | Eval rank before → after | What outranked the exchange before |
+|---|---|---|---:|---|
+| Pi Spine Dark fallback | 1/1/.03770 | 4/–/.01328 | 1 → 1 | Nothing |
+| Codex rejected models | 1/–/.01639 | 5/–/.01308 | 12 → 2 | 10 vector-only, 1 dual; top: Codex-only config proposal (`042b745e`, 6/24/.02603) |
+| Tuna dictation/Cmd+/ | 1/–/.01639 | 3/–/.01349 | 9 → 4 | 5 vector-only, 3 dual; top: Tuna skill saved (`53cfe4ef`, 4/5/.03028) |
+| MadeWell stdio MCP API | 10/–/.01429 | 9/–/.01232 | miss → 4 | 15 vector-only, 1 lexical-only; top: “back to my original intent” (`1e17d5b3`, –/7/.01940) |
+| Constellation v6 | 1/–/.01639 | 3/–/.01349 | 9 → 1 | 8 vector-only; top: request to get an X thread (`280672df`, –/4/.02031) |
+| Latest Zig / makeDirAbsolute | 2/–/.01613 | 1/–/.01393 | 12 → 1 | 11 vector-only; top: unrelated CLI prompt discussion (`d62131ec`, –/2/.02097) |
+
+The main cause was the vector weight, not the assistant multiplier. Neither
+expected row made the vector list in five of six probes. With the old weight,
+a same-role vector-only hit as low as rank 19 could outrank lexical rank 1:
+`1.3 / 79 > 1 / 61`. RRF also discarded the strength of lexical evidence:
+Codex's top lexical hit had a BM25 magnitude of 27.28 versus 17.13 for the
+next hit, but that gap counted only as one rank. The role multiplier affected
+Zig's addressable pointer (the lexical #1 reply scored below its #2 user
+turn), not the vector-only crowding. MadeWell was already lexical rank 10
+for the user row; its exchange placed 20th even before the 16-turn cap.
+
+### Independent trials
+
+All variants start from the original ranker; no boosts were stacked.
+
+| Variant | Overall @10 / @20 | Exact MRR | Voice / paraphrase / old @20 |
+|---|---:|---:|---:|
+| Equal RRF weights (1.0 / 1.0) | 21 / 21 | 0.667 | 6 / 4 / 5 |
+| Strong lexical boost: top-3 phrase overlap (≥5 words and ≥half the query), or lexical #1 with ≥25% BM25 lead | 13 / 16 | 0.532 | 6 / 2 / 3 |
+| Scale the original vector term by nonnegative cosine | 16 / 20 | 0.353 | 6 / 3 / 5 |
+
+Kept equal weights: it beat the lexical boost on every acceptance metric and
+needed neither thresholds nor extra work on the hot path. Equal scores retain
+lexical-first order; matches from both branches still get credit for both.
+`src/turn.test.ts` checks that a verbatim turn wins over a top vector-only
+match, with the vector hit still present. The scoped turn tests passed on
+Bun 1.3.14 and Node 25.9.0 (19 each).
+
+Six eval invocations: one SQLite snapshot startup failure before any query
+(the snapshot needed a non-WAL journal mode for read-only opening), then five
+completed runs (baseline, three trials, final). **0/5 completed runs** had a
+query-embedding timeout (0/120 probes; none affected). The six separate
+exact-probe diagnostic queries also completed. The fresh Pi session's live
+shadow turn did time out at 3 s; it was not an eval probe.
