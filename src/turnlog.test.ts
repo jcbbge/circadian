@@ -8,7 +8,7 @@ import { appendFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  SCHEMA_VERSION, VectorCache, answerFor, embedDocText, ftsQuery, isNoiseTurn, messageParts,
+  SCHEMA_VERSION, VectorCache, answerFor, embedDocText, embedPending, ftsQuery, isNoiseTurn, messageParts,
   openTurnDb, pendingVectors, pruneNoiseTurns, quantize, questionFor, searchTurns, syncTurns,
 } from "./turnlog.ts";
 
@@ -74,6 +74,20 @@ for (const [rule, noise, keep] of [
   });
 }
 
+test("fixture exclusions require role, exact text and fixture provenance", () => {
+  const project = "/var/folders/m5/T/pi-2860-1778714342038-6esl6x9dwh4";
+  for (const text of ["root", "target", "fork callback message"]) {
+    assert.equal(isNoiseTurn({ role: "user", text, project }), "pi_fixture");
+    assert.equal(isNoiseTurn({ role: "user", text, project: "/Users/jrg/circadian" }), null);
+  }
+  for (const text of ["root reply", "target reply"]) {
+    assert.equal(isNoiseTurn({ role: "assistant", text, project }), "pi_fixture");
+    assert.equal(isNoiseTurn({ role: "user", text, project }), null);
+  }
+  assert.equal(isNoiseTurn({ role: "assistant", text: "CAIRN", project: "/Users/jrg/cairn", seq: 1 }), "cairn_fixture");
+  assert.equal(isNoiseTurn({ role: "assistant", text: "CAIRN", project: "/Users/jrg/cairn", seq: 5 }), null);
+});
+
 test("tool-only turns are stored but never match a keyword search", () => {
   const { dir, db } = fixture();
   try {
@@ -95,15 +109,42 @@ test("an exchange pairs a user message with the agent's final prose answer", () 
   } finally { db.close(); rmSync(dir, { recursive: true }); }
 });
 
-test("only closed exchanges are pending a vector", () => {
+test("only prose is pending a vector, and a user exchange must be closed", () => {
   const { dir, db } = fixture();
   try {
     const p = pendingVectors(db, 10);
     // u3 is the newest message with no later user turn: still open.
-    assert.deepEqual(p.map((r) => r.text).sort(), ["ok fix the search then", "why does the qwen picker return zero items for the collapse step"].sort());
+    assert.deepEqual(p.map((r) => r.text).sort(), [
+      "ok fix the search then", "why does the qwen picker return zero items for the collapse step",
+      "Let me look.", "The search hands it junk passages; it is right to refuse them.",
+      "Done: tool stubs are dropped from the index.",
+    ].sort());
+    assert.equal(embedDocText(p.find((r) => r.text === "Let me look.")!), "Agent: Let me look.");
     const u1 = p.find((r) => r.text.startsWith("why"))!;
     assert.equal(u1.answer, "The search hands it junk passages; it is right to refuse them.");
   } finally { db.close(); rmSync(dir, { recursive: true }); }
+});
+
+test("embedding checks for a live turn again between requests", async () => {
+  const { dir, db } = fixture();
+  const original = globalThis.fetch;
+  let requests = 0;
+  globalThis.fetch = (async (_url, options) => {
+    requests++;
+    assert.equal(JSON.parse(String(options?.body)).input.length, 1);
+    return Response.json({ data: [{ index: 0, embedding: [1, 2, 3] }] });
+  }) as typeof fetch;
+  try {
+    const r = await embedPending(db, 5, 1, () => requests > 0);
+    assert.equal(r.error, undefined);
+    assert.equal(r.rows, 1);
+    assert.equal(requests, 1);
+    assert.equal(pendingVectors(db, 10).length, 4);
+  } finally {
+    globalThis.fetch = original;
+    db.close();
+    rmSync(dir, { recursive: true });
+  }
 });
 
 test("incremental sync skips noise but preserves the reply and both exchange boundaries", () => {

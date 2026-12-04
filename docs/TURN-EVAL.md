@@ -137,3 +137,74 @@ Top 30 exact values grouped by role and text, with alphabetical tie-breaks;
 Even the 1–3 character bucket includes commands (`fix`, `pwd`) and selections
 (`y`, `3`). The three-character noise floor is limited to an explicit list of
 hesitations (`uh`, `um`, `hm`, `hmm`), not all text in the bucket.
+
+## Brief 03 — prose embedding backfill
+
+M5 shadow-mode baseline (2026-12-03 CST): 65,816 turns, 17,203 prose rows,
+5,166 vectors. All existing vectors belonged to user rows. The fixed 24-probe
+before run took 4.61 s with zero embedding errors: overall 7/24 (MRR 0.292),
+exact 3/6, voice-typo 1/6, paraphrase 0/6, old 3/6. All seven hits ranked first.
+
+Reviewed exclusions: verified the five role/text pairs in Pi's temporary
+fixture working directories and reviewed the 39 `CAIRN` assistant rows (all
+at sequence 1 in the Cairn project, immediately following an excluded user
+prompt). Dry run and live prune both matched 304 rows; a second dry run
+matched zero. Exact `root`, `target`, `root reply`, `target reply`, and
+`fork callback message` accounted for 53 rows each; `CAIRN` accounted for 39.
+The prune removed 159 existing vectors. After prune: 65,512 turns, 16,899
+prose rows, 5,007 vectors; **11,892 missing prose vectors**, versus the
+addendum's earlier estimate of 12,029. Empty rows never enter the queue.
+User embeddings still pair the prompt with the final answer; prose assistant
+rows get their own vectors without changing the model, dimension, or ranker.
+
+### Contention
+
+Five identical `turn.ts recall` calls per condition, on the same fixed SQLite
+copy, using the raw picker, with CLI sync inputs and catch-up disabled. The
+live backfill was writing to the main DB against the shared local model. The
+paused calls started only after the job logged `pause_start`, and all
+finished before it resumed. Values are in milliseconds; all ten calls had
+successful query embeddings.
+
+| Condition | `embed_query_ms` runs | `total_ms` runs | Query / total median |
+|---|---|---|---|
+| Active | 493.2, 640.2, 518.3, 499.9, 448.4 | 955.4, 818.2, 673.9, 659.1, 607.0 | 499.9 / 673.9 |
+| Paused | 407.6, 398.4, 349.6, 389.4, 340.4 | 589.6, 561.5, 518.2, 552.1, 498.2 | 389.4 / 552.1 |
+
+The highest active embedding time (640.2 ms) was below the 3,000 ms timeout.
+A fresh M5 Pi smoke turn ran in shadow, touched `.live` at both boundaries,
+and logged a successful 546.6 ms query while the backfill was paused. The
+later touch extended the same pause to 38.835 s. The backfill uses one
+in-flight document at a time and defaults to a 20 s quiet window
+(`CIRCADIAN_TURN_LIVE_QUIET_S`).
+
+### Completed run and fixed-probe result
+
+M5 PID **90958**, 2026-12-03 23:34:47 to 2026-12-04 00:02:23 CST
+(27m 36s), `logs/embed-backfill-20261203.jsonl`. It stopped naturally with
+`reason: exhausted`; `ps -p 90958` found no process. It added **11,894 vectors**
+(98.9% of the original 12,029 estimate; the denominator changed after pruning
+and live sync). There was one 38.835 s live pause and zero backfill errors.
+A separate test on the temporary snapshot with an unreachable local endpoint
+logged three consecutive failures, wrote no vectors, and exited with status 1.
+
+Final index: **16,901 vectors / 16,902 prose turns** (65,538 total turns).
+The one unembedded user exchange was still inside the 30-minute open window
+at exhaustion. SQLite `quick_check` returned `ok`; no orphan, empty-text,
+or wrong-dimension vector was present. All vectors are 1,024-dimensional
+`Qwen3-Embedding-4B-4bit-DWQ`.
+
+| Kind | Hits @10 (before → after) | Hits @20 (before → after) | MRR (before → after) |
+|---|---:|---:|---:|
+| Overall | 7/24 → 9/24 | 7/24 → 16/24 | 0.292 → 0.249 |
+| Exact | 3/6 → 3/6 | 3/6 → 5/6 | 0.500 → 0.231 |
+| Voice typo | 1/6 → 2/6 | 1/6 → 6/6 | 0.167 → 0.233 |
+| Paraphrase | 0/6 → 1/6 | 0/6 → 2/6 | 0.000 → 0.032 |
+| Old | 3/6 → 3/6 | 3/6 → 3/6 | 0.500 → 0.500 |
+
+Both compared runs had zero query-embedding errors (4.61 s before, 4.44 s
+after). Other eval attempts showed intermittent 3 s query timeouts even with
+no backfill running and were excluded from the paired comparison. Recall@20
+rose from 29.2% to 66.7%, but MRR fell: the larger vector corpus found more
+acceptable passages without consistently ranking them first. The fixed probes
+and ranking code were not changed.

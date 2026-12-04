@@ -38,6 +38,7 @@ import { appendFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { emit } from "./obs.ts";
 import { evaluateProbes, parseProbes } from "./turn-eval.ts";
+import { liveRemainingMs } from "./turn-live.ts";
 import { loadIndex, queryIndex, tokenize, type IndexData, type RetrievedUnit } from "./relindex.ts";
 import {
   CIRCADIAN_HOME, EMBED_MODEL, TURN_DB, VectorCache, corpusSize, embedPending, embedQueryText, embedTexts,
@@ -646,18 +647,52 @@ async function main(argv: string[]) {
   if (cmd === "embed") {
     const li = rest.indexOf("--limit");
     const limit = li >= 0 ? Number(rest[li + 1]) : Infinity;
-    const { db: d } = getDb();
+    const quietMs = 1000 * Number(process.env.CIRCADIAN_TURN_LIVE_QUIET_S ?? 20);
+    if ((li >= 0 && (!Number.isSafeInteger(limit) || limit < 0)) || !Number.isFinite(quietMs) || quietMs < 0)
+      throw new Error("embed requires a nonnegative integer --limit and nonnegative CIRCADIAN_TURN_LIVE_QUIET_S");
+    const d = openTurnDb();
     let stop = false;
-    process.on("SIGTERM", () => { stop = true; });
-    process.on("SIGINT", () => { stop = true; });
-    const t = performance.now();
-    let total = 0;
-    while (!stop && total < limit) {
-      const s = await embedPending(d, Math.min(512, limit - total), 16, () => stop);
-      total += s.rows;
-      const c = corpusSize(d);
-      console.log(JSON.stringify({ at: new Date().toISOString(), rows: s.rows, total, embed_ms: Math.round(s.embed_ms), per_row_ms: s.rows ? Math.round(s.embed_ms / s.rows) : null, vectors: c.vectors, prose_turns: c.prose_turns, elapsed_s: Math.round((performance.now() - t) / 1000), error: s.error }));
-      if (s.error || s.rows === 0) break;
+    const requestStop = () => { stop = true; };
+    process.on("SIGTERM", requestStop);
+    process.on("SIGINT", requestStop);
+    const log = (event: string, fields: object = {}) => console.log(JSON.stringify({ at: new Date().toISOString(), event, pid: process.pid, ...fields }));
+    let total = 0, reported = 0, embedMs = 0, errors = 0;
+    const started = performance.now();
+    const yielding = () => liveRemainingMs(quietMs) > 0;
+    let reason = "exhausted";
+    try {
+      log("start", { batch: 1, quiet_ms: quietMs, ...corpusSize(d) });
+      while (!stop && total < limit) {
+        if (yielding()) {
+          const pause = performance.now();
+          log("pause_start", { total });
+          while (!stop && yielding()) await new Promise((resolve) => setTimeout(resolve, Math.min(250, liveRemainingMs(quietMs))));
+          log("pause_end", { total, pause_ms: Math.round(performance.now() - pause), stopped: stop });
+          continue;
+        }
+        // Only one document may be in flight when a live query arrives.
+        const s = await embedPending(d, Math.min(512 - (total - reported), limit - total), 1, () => stop || yielding());
+        total += s.rows;
+        embedMs += s.embed_ms;
+        if (total - reported >= 512) {
+          log("progress", { rows: total - reported, total, embed_ms: Math.round(embedMs), ...corpusSize(d) });
+          reported = total;
+          embedMs = 0;
+        }
+        if (s.batches) errors = 0;
+        if (s.error) {
+          log("error", { error: s.error, consecutive: ++errors, total });
+          if (errors >= 3) { reason = "repeated_errors"; process.exitCode = 1; break; }
+          if (!stop) await new Promise((resolve) => setTimeout(resolve, 500 * errors));
+        } else if (!s.batches && !yielding()) break;
+      }
+      if (stop && reason !== "repeated_errors") reason = "signal";
+      else if (total >= limit) reason = "limit";
+      log("end", { reason, rows: total - reported, total, embed_ms: Math.round(embedMs), elapsed_s: Math.round((performance.now() - started) / 1000), ...corpusSize(d) });
+    } finally {
+      process.off("SIGTERM", requestStop);
+      process.off("SIGINT", requestStop);
+      d.close();
     }
     return;
   }

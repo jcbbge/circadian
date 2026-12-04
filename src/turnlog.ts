@@ -20,7 +20,9 @@
 // (`tools`) are separate FTS columns, weighted separately; tool calls weigh 0
 // by default so `[tool bash]` stubs never match. Each EXCHANGE (a user message
 // plus the agent's final prose answer to it) carries one dense vector (`vecs`,
-// keyed by the user turn's rowid, int8, Qwen3-Embedding) so meaning matches
+// keyed by the user turn's rowid, int8, Qwen3-Embedding). Assistant prose
+// also gets its own vector so interim and standalone answers are searchable.
+// Meaning matches
 // where words do not (voice typos: "Quinn" for Qwen). A short message alone
 // ("excellent. next steps") embeds close to everything; with its answer it is
 // about something. Older databases are rebuilt: derived data.
@@ -54,13 +56,21 @@ const NOISE_PATTERNS = {
   // one-character selection or a short command can carry real intent.
   short_filler: /^(?:uh|um|hm|hmm)$/i,
 };
-type NoiseRule = keyof typeof NOISE_PATTERNS;
+const PI_TEST_CWD = /(?:\/T|\/tmp)\/pi-\d+-\d+-[a-z0-9]+$/;
+const PI_TEST_USER = new Set(["root", "target", "fork callback message"]);
+const PI_TEST_ASSISTANT = new Set(["root reply", "target reply"]);
+type NoiseRule = keyof typeof NOISE_PATTERNS | "pi_fixture" | "cairn_fixture";
 type NoiseCounts = Partial<Record<NoiseRule, number>>;
-/** Rule name, or null. Assistant prose and tool-only messages are retained. */
-export function isNoiseTurn(row: Pick<TurnRow, "role" | "text">): NoiseRule | null {
-  if (row.role !== "user") return null;
+/** Rule name, or null. Exclusions use whole messages and fixture provenance. */
+export function isNoiseTurn(row: Pick<TurnRow, "role" | "text"> & Partial<Pick<TurnRow, "project" | "seq">>): NoiseRule | null {
   const text = row.text.trim().replace(/\s+/g, " ");
-  for (const rule of Object.keys(NOISE_PATTERNS) as NoiseRule[]) {
+  if (row.project && PI_TEST_CWD.test(row.project) &&
+    (row.role === "user" ? PI_TEST_USER : PI_TEST_ASSISTANT).has(text)) return "pi_fixture";
+  if (row.role !== "user") {
+    if (text === "CAIRN" && row.seq === 1 && row.project?.endsWith("/cairn")) return "cairn_fixture";
+    return null;
+  }
+  for (const rule of Object.keys(NOISE_PATTERNS) as (keyof typeof NOISE_PATTERNS)[]) {
     if (NOISE_PATTERNS[rule].test(text)) return rule;
   }
   return null;
@@ -162,13 +172,13 @@ export function pruneNoiseTurns(db: DatabaseSync, { dryRun = false } = {}) {
     const exclude = dryRun ? null : recordExclusion(db);
     const remove = dryRun ? null : db.prepare("DELETE FROM turns WHERE rowid = ?");
     // Materialize first: mutating a table while iterating its cursor may skip rows.
-    const rows = db.prepare("SELECT rowid, session, seq, path, role, text FROM turns WHERE role = 'user' AND text != ''").all() as unknown as Pick<TurnRow, "rowid" | "session" | "seq" | "path" | "role" | "text">[];
+    const rows = db.prepare("SELECT rowid, session, seq, path, project, role, text FROM turns WHERE text != ''").all() as unknown as Pick<TurnRow, "rowid" | "session" | "seq" | "path" | "project" | "role" | "text">[];
     for (const row of rows) {
       const rule = isNoiseTurn(row);
       if (!rule) continue;
       by_rule[rule] = (by_rule[rule] ?? 0) + 1;
       matched++;
-      exclude?.run(row.session, row.seq, row.path);
+      if (row.role === "user") exclude?.run(row.session, row.seq, row.path);
       remove?.run(row.rowid); // trigger removes FTS and vector entries
     }
     if (!dryRun && Number((db.prepare("PRAGMA user_version").get() as any).user_version) < SCHEMA_VERSION)
@@ -288,10 +298,10 @@ export function syncTurns(db: DatabaseSync, opts: { root?: string; only?: string
       if (!text && !tools) continue;
       if (!laneDecided && role === "user" && text) { lane = isDroneOpening(text) ? "worker" : "operator"; laneDecided = true; }
       const rowSeq = seq++;
-      const rule = isNoiseTurn({ role, text });
+      const rule = isNoiseTurn({ role, text, project: project ?? undefined, seq: rowSeq });
       if (rule) {
         stats.noise_skipped[rule] = (stats.noise_skipped[rule] ?? 0) + 1;
-        excluded.push([session ?? path, rowSeq]);
+        if (role === "user") excluded.push([session ?? path, rowSeq]);
         continue;
       }
       rows.push([session ?? path, r.id, rowSeq, r.timestamp ?? null, role, lane, project, path, clip(text), tools]);
@@ -403,7 +413,8 @@ const EMBED_DOC_CHARS = 2000;
 const QUERY_INSTRUCT = "Instruct: Given the user's new message in a coding-agent conversation, retrieve past conversation turns that bear on it\nQuery: ";
 
 const EMBED_ANSWER_CHARS = 1800;
-export function embedDocText(r: { text: string; answer: string | null }): string {
+export function embedDocText(r: { text: string; answer: string | null; role?: TurnRow["role"] }): string {
+  if (r.role === "assistant") return `Agent: ${r.text.slice(0, EMBED_DOC_CHARS)}`;
   const q = r.text.length > EMBED_DOC_CHARS ? r.text.slice(0, EMBED_DOC_CHARS) : r.text;
   const a = r.answer ? (r.answer.length > EMBED_ANSWER_CHARS ? r.answer.slice(0, EMBED_ANSWER_CHARS) : r.answer) : "";
   return a ? `User: ${q}\n\nAgent: ${a}` : `User: ${q}`;
@@ -462,16 +473,17 @@ export function quantize(v: Float32Array): Int8Array {
  * old; an open one could still be getting its answer. */
 const CLOSED_AFTER_MS = 30 * 60_000;
 
-/** Closed exchanges with no vector yet, newest first. */
-export function pendingVectors(db: DatabaseSync, limit: number): { rowid: number; text: string; answer: string | null }[] {
+/** Missing prose vectors, newest first. User rows wait for a closed exchange;
+ * assistant messages are complete when persisted and embed independently. */
+export function pendingVectors(db: DatabaseSync, limit: number) {
   const cutoff = new Date(Date.now() - CLOSED_AFTER_MS).toISOString();
   return db.prepare(
-    "SELECT t.rowid, t.text, " +
-      `(SELECT a.text FROM turns a WHERE a.session = t.session AND a.seq > t.seq AND a.seq < ${NEXT_USER} AND a.role = 'assistant' AND a.text != '' ORDER BY a.seq DESC LIMIT 1) AS answer ` +
+    "SELECT t.rowid, t.session, t.entry, t.role, t.text, " +
+      `CASE WHEN t.role = 'user' THEN (SELECT a.text FROM turns a WHERE a.session = t.session AND a.seq > t.seq AND a.seq < ${NEXT_USER} AND a.role = 'assistant' AND a.text != '' ORDER BY a.seq DESC LIMIT 1) END AS answer ` +
       "FROM turns t LEFT JOIN vecs v ON v.rowid = t.rowid " +
-      `WHERE v.rowid IS NULL AND t.role = 'user' AND t.text != '' AND (t.ts < ? OR ${NEXT_USER} < 1e18) ` +
+      `WHERE v.rowid IS NULL AND t.text != '' AND (t.role = 'assistant' OR t.ts < ? OR ${NEXT_USER} < 1e18) ` +
       "ORDER BY t.ts DESC, t.rowid DESC LIMIT ?",
-  ).all(cutoff, limit) as any;
+  ).all(cutoff, limit) as unknown as (Pick<TurnRow, "rowid" | "session" | "entry" | "role" | "text"> & { answer: string | null })[];
 }
 
 export interface EmbedStats { rows: number; batches: number; embed_ms: number; write_ms: number; error?: string }
@@ -480,10 +492,13 @@ export interface EmbedStats { rows: number; batches: number; embed_ms: number; w
  * reports it; whatever landed before it stays. */
 export async function embedPending(db: DatabaseSync, limit: number, batch = 16, shouldStop: () => boolean = () => false): Promise<EmbedStats> {
   const st: EmbedStats = { rows: 0, batches: 0, embed_ms: 0, write_ms: 0 };
-  const put = db.prepare("INSERT OR REPLACE INTO vecs(rowid, model, dims, v) VALUES(?,?,?,?)");
-  while (st.rows < limit && !shouldStop()) {
-    const rows = pendingVectors(db, Math.min(batch, limit - st.rows));
-    if (!rows.length) break;
+  // A concurrent sync/prune can remove a row while its embedding is in flight.
+  const put = db.prepare(`INSERT OR IGNORE INTO vecs(rowid, model, dims, v)
+    SELECT rowid, ?, ?, ? FROM turns WHERE rowid = ? AND session = ? AND entry = ?`);
+  for (let tried = 0; tried < limit && !shouldStop();) {
+    const rows = pendingVectors(db, Math.min(batch, limit - tried));
+    if (!rows.length || shouldStop()) break;
+    tried += rows.length;
     const te = performance.now();
     let vecs: Float32Array[];
     try { vecs = await embedTexts(rows.map(embedDocText), 120_000); } catch (err) { st.error = (err as Error).message; break; }
@@ -491,11 +506,15 @@ export async function embedPending(db: DatabaseSync, limit: number, batch = 16, 
     const tw = performance.now();
     db.exec("BEGIN");
     try {
-      rows.forEach((r, i) => { const q = quantize(vecs[i]); put.run(r.rowid, EMBED_MODEL, q.length, new Uint8Array(q.buffer, q.byteOffset, q.byteLength)); });
+      let inserted = 0;
+      rows.forEach((r, i) => {
+        const q = quantize(vecs[i]);
+        inserted += Number(put.run(EMBED_MODEL, q.length, new Uint8Array(q.buffer), r.rowid, r.session, r.entry).changes);
+      });
       db.exec("COMMIT");
+      st.rows += inserted;
     } catch (err) { db.exec("ROLLBACK"); st.error = (err as Error).message; break; }
     st.write_ms += performance.now() - tw;
-    st.rows += rows.length;
     st.batches++;
   }
   return st;

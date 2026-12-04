@@ -24,6 +24,7 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isDroneOpening } from "./provenance.ts";
+import { signalLiveTurn } from "./turn-live.ts";
 import { catchUp, runTurn } from "./turn.ts";
 import { messageText, type Lane } from "./turnlog.ts";
 
@@ -49,9 +50,11 @@ function sessionView(ctx: any): { previous: string; lane: Lane } {
 export default function circadianTurn(pi: ExtensionAPI) {
   if (MODE === "off") return;
   let inflight = false;
+  pi.on("turn_end", async () => { signalLiveTurn(); });
 
   pi.on("before_agent_start", async (event: any, ctx: any) => {
     if (event.messageType !== "user" || !event.prompt) return;
+    signalLiveTurn();
     const view = sessionView(ctx);
     const sm = ctx.sessionManager;
     const input = {
@@ -74,12 +77,12 @@ export default function circadianTurn(pi: ExtensionAPI) {
       runTurn(input)
         .then(({ record }) => status(`recall ${Math.round(record.spans.total_ms)}ms · ${record.picks.map((p) => `${p.picker} ${p.ok ? p.picked.length : "✗"}`).join(" ")} · ${record.outcome} (shadow)`))
         .catch(() => status("recall failed (shadow)"))
-        .finally(() => { inflight = false; });
+        .finally(() => { inflight = false; signalLiveTurn(); });
       return;
     }
 
     const t = performance.now();
-    const job = runTurn(input);
+    const job = runTurn(input).finally(signalLiveTurn);
     const timedOut = Symbol("timeout");
     const r = await Promise.race([job, new Promise<typeof timedOut>((res) => setTimeout(() => res(timedOut), BUDGET_MS))]);
     const waited = Math.round(performance.now() - t);
