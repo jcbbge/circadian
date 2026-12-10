@@ -67,7 +67,9 @@ export default function circadianTurn(pi: ExtensionAPI) {
       mode: MODE,
       harness: "pi",
     } as const;
-    const status = (text: string) => { if (ctx.hasUI) ctx.ui.setStatus("circadian-turn", text); };
+    // A shadow recall can finish after this ctx's session has ended or been replaced (pi -p exits, /new, /reload). Pi then
+    // throws "extension ctx is stale" on any use of it; the footer update is skipped instead of crashing Pi.
+    const status = (text: string) => { try { if (ctx.hasUI) ctx.ui.setStatus("circadian-turn", text); } catch { /* stale ctx */ } };
 
     if (MODE === "shadow") {
       // One recall at a time per Pi process: a slow model must not pile up.
