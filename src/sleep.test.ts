@@ -4,7 +4,7 @@
 // scoreboard and appending the verdict — happens in checkImplicitOk, which
 // this suite does not need to exercise to prove the decision logic).
 import { describe, test, expect } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -230,5 +230,38 @@ describe("pending sleep drain self-heal", () => {
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
+  });
+});
+
+describe("dead-letter retention", () => {
+  const home = () => mkdtempSync(join(tmpdir(), "circ-dead-letter-"));
+  test("rotates only entries past the window, keeps the rest and unreadable timestamps", async () => {
+    const { rotateDeadLetters, DEAD_LETTER_RETENTION_DAYS } = await import("./sleep.ts");
+    const root = home();
+    try {
+      mkdirSync(join(root, "logs"), { recursive: true });
+      const old = new Date(Date.now() - (DEAD_LETTER_RETENTION_DAYS + 5) * 86_400_000).toISOString();
+      const fresh = new Date(Date.now() - 1 * 86_400_000).toISOString();
+      const lines = [
+        JSON.stringify({ session_id: "old", queued_at: old }),
+        JSON.stringify({ session_id: "fresh", queued_at: fresh }),
+        JSON.stringify({ session_id: "undated" }),
+      ];
+      writeFileSync(join(root, "logs", "pending-sleep.dead.jsonl"), lines.join("\n") + "\n");
+      const r = rotateDeadLetters(root);
+      expect(r).toEqual({ rotated: 1, kept: 2, unparseable: 0 });
+      const live = readFileSync(join(root, "logs", "pending-sleep.dead.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l).session_id);
+      expect(live).toEqual(["fresh", "undated"]);
+      const archived = readFileSync(join(root, "logs", "pending-sleep.dead-archive.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l).session_id);
+      expect(archived).toEqual(["old"]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  test("an absent archive is not a failure and rotates nothing", async () => {
+    const { rotateDeadLetters } = await import("./sleep.ts");
+    const root = home();
+    try {
+      expect(rotateDeadLetters(root)).toEqual({ rotated: 0, kept: 0, unparseable: 0 });
+      expect(existsSync(join(root, "logs", "pending-sleep.dead-archive.jsonl"))).toBe(false);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

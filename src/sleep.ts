@@ -136,6 +136,44 @@ export const DRAIN_PACE_MS = Math.max(
 
 export const PENDING_ATTEMPTS_CAP = 8; // at/above this a human must decide — retrying is no longer obviously right
 export const PENDING_STALE_HOURS = 24; // queued longer than this = survived multiple REM drains
+/** Dead letters are evidence, not a queue: keep them long enough to audit, then
+ * rotate them out of the live archive. Without a retention rule the archive
+ * only grows, and a growing archive is invisible — the exact silent pattern the
+ * doctor exists to surface. */
+export const DEAD_LETTER_RETENTION_DAYS = 90;
+
+/** Move dead letters older than the retention window into the dated archive.
+ * Deliberately independent of the live queue: a rotation must never touch an
+ * entry that still owes a decision. Returns what it moved and kept. */
+export function rotateDeadLetters(
+  home: string,
+  now = Date.now()
+): { rotated: number; kept: number; unparseable: number } {
+  const live = join(home, "logs", "pending-sleep.dead.jsonl");
+  const archive = join(home, "logs", "pending-sleep.dead-archive.jsonl");
+  if (!existsSync(live)) return { rotated: 0, kept: 0, unparseable: 0 };
+  const cutoff = now - DEAD_LETTER_RETENTION_DAYS * 24 * 3_600_000;
+  const keptLines: string[] = [];
+  const rotatedLines: string[] = [];
+  let unparseable = 0;
+  for (const line of readFileSync(live, "utf8").split("\n")) {
+    if (!line.trim()) continue;
+    let when: number | null = null;
+    try {
+      const entry = JSON.parse(line) as { queued_at?: string; ts?: string };
+      const stamp = Date.parse(entry.queued_at ?? entry.ts ?? "");
+      when = Number.isFinite(stamp) ? stamp : null;
+    } catch { unparseable += 1; }
+    // An entry with no readable timestamp cannot be aged, so it stays put and
+    // an operator can see it — never silently archived.
+    if (when !== null && when < cutoff) rotatedLines.push(line);
+    else keptLines.push(line);
+  }
+  if (rotatedLines.length === 0) return { rotated: 0, kept: keptLines.length, unparseable };
+  appendFileSync(archive, rotatedLines.join("\n") + "\n");
+  writeFileSync(live, keptLines.length > 0 ? keptLines.join("\n") + "\n" : "");
+  return { rotated: rotatedLines.length, kept: keptLines.length, unparseable };
+}
 const LOCK_STALE_MS = 15 * 60 * 1000; // a lock older than this belonged to a drain that died mid-run
 
 interface PendingSleep {
@@ -1356,6 +1394,27 @@ async function runDrain(): Promise<void> {
   const corr = correlation("sleep-drain");
   slog("drain", "start");
   acquireDrainLock(corr);
+  // Rotate the dead-letter archive here, not in the doctor: the doctor is a
+  // read-only surface, and the drain already owns the queue's files.
+  try {
+    const rotation = rotateDeadLetters(CIRCADIAN_HOME);
+    if (rotation.rotated > 0) {
+      ok({
+        process: "sleep", phase: "deadletter-rotate", correlation_id: corr,
+        summary: `rotated ${rotation.rotated} dead letter(s) older than ${DEAD_LETTER_RETENTION_DAYS}d into the archive`,
+        context: { rotated: rotation.rotated, kept: rotation.kept, unparseable: rotation.unparseable },
+      });
+    }
+  } catch (e) {
+    // Rotation is housekeeping; it must never stop a drain.
+    degraded({
+      process: "sleep", phase: "deadletter-rotate", correlation_id: corr,
+      summary: "could not rotate the dead-letter archive; drain continues",
+      cause: (e as Error).message,
+      next_action: "inspect logs/pending-sleep.dead.jsonl and its permissions",
+      context: {},
+    });
+  }
   let drained = 0;
   let dropped = 0;
   let deadLettered = 0;

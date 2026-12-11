@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "fs";
 import * as path from "path";
 import { tmpdir } from "os";
-import { ccSettingsMissingHooks, ccSettingsMissingHooksFromPath, isWorkerTranscript, expectedLaunchdLabels, latestEpisodeProgress } from "./doctor.ts";
+import { ccSettingsMissingHooks, ccSettingsMissingHooksFromPath, deadLetterSummary, isWorkerTranscript, expectedLaunchdLabels, latestEpisodeProgress } from "./doctor.ts";
 import { WAKE_PARTS } from "./wake-payload.ts";
 import { renderSelf } from "./render.ts";
 
@@ -238,5 +238,26 @@ describe("ccSettingsMissingHooks", () => {
     expect(ccSettingsMissingHooks(text)).toEqual(["graze.ts"]);
     const p = writeSettings(text);
     expect(ccSettingsMissingHooksFromPath(p)).toEqual(["graze.ts"]);
+  });
+});
+
+describe("dead-letter summary", () => {
+  test("counts live dead letters, reports the oldest, and never hides malformed lines", () => {
+    const old = new Date(Date.now() - 100 * 3_600_000).toISOString();
+    const fresh = new Date(Date.now() - 2 * 3_600_000).toISOString();
+    const raw = [
+      JSON.stringify({ session_id: "a", queued_at: old }),
+      JSON.stringify({ session_id: "b", queued_at: fresh }),
+      JSON.stringify({ session_id: "c" }),
+      "not json",
+    ].join("\n");
+    const s = deadLetterSummary(raw);
+    expect(s.count).toBe(3);
+    expect(s.unparseable).toBe(1);
+    expect(s.oldestHours).toBeGreaterThanOrEqual(99);
+    expect(s.oldestHours).toBeLessThanOrEqual(101);
+  });
+  test("an empty archive summarises to nothing", () => {
+    expect(deadLetterSummary("")).toEqual({ count: 0, oldestHours: null, unparseable: 0 });
   });
 });

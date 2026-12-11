@@ -47,6 +47,7 @@ const MIND_DIR = path.join(CIRCADIAN_HOME, "mind");
 const EPISODES_DIR = path.join(MIND_DIR, "episodes");
 // FIXED CONTRACT (W1): failed sleep drafts queue here for REM-driven re-run.
 const PENDING_SLEEP_QUEUE = path.join(LOG_DIR, "pending-sleep.jsonl");
+const PENDING_SLEEP_DEAD = path.join(LOG_DIR, "pending-sleep.dead.jsonl");
 const LLM_BASE_URL =
   process.env.CIRCADIAN_LLM_BASE_URL || process.env.LOCAL_LLM_BASE_URL || "http://127.0.0.1:10240/v1";
 const LLM_API_KEY = llmApiKey();
@@ -858,6 +859,49 @@ function checkPendingSleepQueue(): void {
   }
 }
 
+// ---------- dead-letter archive ----------
+
+/**
+ * Dead letters are episodes that never became memory. They are archived, not
+ * deleted: each one is evidence of a drafting failure that a human may still
+ * want to read or replay. The check exists because an archive that only grows
+ * is invisible, and this one reached 104 entries before anyone noticed. The
+ * drain rotates entries older than DEAD_LETTER_RETENTION_DAYS into
+ * pending-sleep.dead-archive.jsonl; this surface reports what remains live.
+ */
+export function deadLetterSummary(raw: string): { count: number; oldestHours: number | null; unparseable: number } {
+  let count = 0;
+  let unparseable = 0;
+  const ages: number[] = [];
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const entry = JSON.parse(line) as { queued_at?: string; ts?: string };
+      count += 1;
+      const age = hoursSince(entry.queued_at ?? entry.ts ?? "");
+      if (age !== null) ages.push(age);
+    } catch {
+      unparseable += 1;
+    }
+  }
+  ages.sort((a, b) => b - a);
+  return { count, oldestHours: ages.length > 0 ? ages[0] : null, unparseable };
+}
+
+function checkPendingSleepDeadLetters(): void {
+  const raw = readOrEmpty(PENDING_SLEEP_DEAD);
+  if (!raw.trim()) {
+    add("sleep dead letters", "IDLE", "no dead-lettered episodes; nothing awaiting review");
+    return;
+  }
+  const { count, oldestHours, unparseable } = deadLetterSummary(raw);
+  add(
+    "sleep dead letters",
+    "WARN",
+    `${count} episode(s) dead-lettered, oldest ${oldestHours !== null ? fmtAge(oldestHours) : "unknown age"} — each never became memory; review ${PENDING_SLEEP_DEAD} (old entries rotate to pending-sleep.dead-archive.jsonl)${unparseable > 0 ? `; ${unparseable} unparseable line(s)` : ""}`
+  );
+}
+
 // ---------- scheduled REM ----------
 
 function checkSystemdTimer(): void {
@@ -976,6 +1020,7 @@ async function main() {
   checkEpisodes(events);
   checkWorldviewMotion();
   checkPendingSleepQueue();
+  checkPendingSleepDeadLetters();
   if (process.platform === "linux") checkSystemdTimer();
   else if (process.platform === "darwin") checkLaunchdAgents(follower);
 

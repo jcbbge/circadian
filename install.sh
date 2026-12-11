@@ -18,6 +18,11 @@ CIRCADIAN_LINUX_NIGHTLY_MINUTE="${CIRCADIAN_LINUX_NIGHTLY_MINUTE:-30}"
 # harvest+REM; this extra watchdog preserves the hand-built health job.
 CIRCADIAN_DOCTOR_HOUR="${CIRCADIAN_DOCTOR_HOUR:-9}"
 CIRCADIAN_DOCTOR_MINUTE="${CIRCADIAN_DOCTOR_MINUTE:-5}"
+# A second watchdog 5 minutes after the evening REM slot. The deployed M5 has
+# run both slots since the hand-built job; install.sh wrote only the morning
+# one, so re-running it silently halved the watchdog cadence.
+CIRCADIAN_DOCTOR2_HOUR="${CIRCADIAN_DOCTOR2_HOUR:-21}"
+CIRCADIAN_DOCTOR2_MINUTE="${CIRCADIAN_DOCTOR2_MINUTE:-5}"
 
 # ---- resolve paths ---------------------------------------------------------
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -119,6 +124,16 @@ plist_calendar() {
 EOF
 }
 
+# Two calendar slots in one agent (launchd accepts an array of intervals).
+plist_calendar_slots() {
+  printf '    <key>StartCalendarInterval</key>\n    <array>\n'
+  while [ "$#" -gt 1 ]; do
+    printf '        <dict>\n            <key>Hour</key>\n            <integer>%s</integer>\n            <key>Minute</key>\n            <integer>%s</integer>\n        </dict>\n' "$1" "$2"
+    shift 2
+  done
+  printf '    </array>\n'
+}
+
 install_launch_agent() {
   local plist="$1" label="$2"
   if write_if_changed "$plist"; then
@@ -191,7 +206,7 @@ EOF
         <string>$CIRCADIAN_HOME/src/doctor.ts</string>
         <string>--alert</string>
     </array>
-$(plist_calendar "$CIRCADIAN_DOCTOR_HOUR" "$CIRCADIAN_DOCTOR_MINUTE")
+$(plist_calendar_slots "$CIRCADIAN_DOCTOR_HOUR" "$CIRCADIAN_DOCTOR_MINUTE" "$CIRCADIAN_DOCTOR2_HOUR" "$CIRCADIAN_DOCTOR2_MINUTE")
     <key>RunAtLoad</key>
     <false/>
     <key>StandardOutPath</key>
@@ -214,6 +229,52 @@ $(plist_calendar "$CIRCADIAN_DOCTOR_HOUR" "$CIRCADIAN_DOCTOR_MINUTE")
 </dict>
 </plist>
 EOF
+
+  # Catch-up REM at login for a STANDALONE Mac: a 09:00/21:00 slot missed
+  # while the lid was closed runs at the next opportunity, and never twice.
+  # On a follower (circadian.hiveTransfer set) REM belongs to hive, so the
+  # agent must not exist at all — running it here would fade the same beliefs
+  # twice, which is exactly what the join removed. The doctor expects the
+  # agent only on a standalone Mac; see expectedLaunchdLabels().
+  if ! git -C "$MIND_DIR" config --local --get circadian.hiveTransfer >/dev/null 2>&1; then
+    install_launch_agent "$plist_dir/com.circadian.rem-catchup.plist" "com.circadian.rem-catchup" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.circadian.rem-catchup</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>$BUN_BIN</string>
+        <string>$CIRCADIAN_HOME/src/rem-popmem.ts</string>
+        <string>--if-due</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>$LOG_DIR/rem.log</string>
+    <key>StandardErrorPath</key>
+    <string>$LOG_DIR/rem.error.log</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>$CIRCADIAN_JOB_PATH</string>
+        <key>CIRCADIAN_HOME</key>
+        <string>$CIRCADIAN_HOME</string>
+        <key>CIRCADIAN_BUN_BIN</key>
+        <string>$BUN_BIN</string>
+        <key>CIRCADIAN_LLM_BASE_URL</key>
+        <string>$LLM_BASE_URL</string>
+    </dict>
+    <key>WorkingDirectory</key>
+    <string>$CIRCADIAN_HOME</string>
+</dict>
+</plist>
+EOF
+  else
+    echo "circadian: follower mind (circadian.hiveTransfer set) — no REM catch-up agent; hive consolidates."
+  fi
 }
 
 install_linux_jobs() {
