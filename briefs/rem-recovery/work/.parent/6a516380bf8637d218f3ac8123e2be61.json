@@ -1,0 +1,247 @@
+{
+  "version": 1,
+  "file": "/Users/jrg/circadian/briefs/rem-recovery/work/.parent/6a516380bf8637d218f3ac8123e2be61.json",
+  "board": "/Users/jrg/circadian/briefs/rem-recovery/work",
+  "session": "01a1a8ba-8794-7457-84cc-ac601ceaffce",
+  "owner": "circadian-recovery",
+  "root": "recovery",
+  "rootToken": "parent-90b3c8b75a73af0818f2e56a1c13134f7a8d24e95e653af8",
+  "state": "finished",
+  "children": [
+    {
+      "id": "independent-review",
+      "managed": true,
+      "declaredAt": "2026-11-05T03:24:22.399Z",
+      "after": []
+    },
+    {
+      "id": "surrealdb-research",
+      "managed": true,
+      "declaredAt": "2026-11-05T03:24:27.907Z",
+      "after": []
+    },
+    {
+      "id": "harvest-reliability",
+      "managed": true,
+      "declaredAt": "2026-11-05T03:24:35.809Z",
+      "after": []
+    },
+    {
+      "id": "review-final",
+      "managed": true,
+      "declaredAt": "2026-11-05T03:39:48.298Z",
+      "after": []
+    },
+    {
+      "id": "live-acceptance",
+      "managed": true,
+      "declaredAt": "2026-11-05T04:53:44.047Z",
+      "after": []
+    }
+  ],
+  "steps": [
+    {
+      "id": "gpu-retention",
+      "declaredAt": "2026-11-05T03:22:52.855Z",
+      "after": []
+    },
+    {
+      "id": "nightly-recovery",
+      "declaredAt": "2026-11-05T03:23:04.253Z",
+      "after": []
+    }
+  ],
+  "pending": [],
+  "acceptances": {
+    "independent-review": {
+      "rationale": "Read durable verified review report; independent 997/91/0 test evidence and real allocator tests delivered; medium byte-budget issue now being repaired. This accepts review delivery, not full live recovery.",
+      "reviewer": "circadian-recovery-parent",
+      "doer": "reviewer-01a1a9c6-6d58",
+      "doerSource": "reviewer attestation; not authenticated identity",
+      "card": {
+        "path": "/Users/jrg/circadian/briefs/rem-recovery/work/verified/independent-review",
+        "size": 2655,
+        "sha256": "525b99c0c5ad3c51899e8af9a2d57ced8cc7e49cddbcf2c5163fc8e57ec592ee"
+      },
+      "evidence": [
+        {
+          "path": "/Users/jrg/circadian/briefs/rem-recovery/work/verified/independent-review",
+          "size": 2655,
+          "sha256": "525b99c0c5ad3c51899e8af9a2d57ced8cc7e49cddbcf2c5163fc8e57ec592ee"
+        },
+        {
+          "path": "/tmp/circ-review.rV1NPy/bun-test.log",
+          "size": 172846,
+          "sha256": "1d07551d1a04ab25384877698057f85862d228e4f363b1781a79720e73b1c945"
+        },
+        {
+          "path": "/tmp/circ-review.rV1NPy/mlx-test.log",
+          "size": 424,
+          "sha256": "70323759ab4861a699f4b25f6ca0bf27e9f707c8f4069937299fa1c137655821"
+        }
+      ],
+      "acceptedAt": "2026-11-05T03:39:38.826Z"
+    },
+    "surrealdb-research": {
+      "rationale": "Sourced recommendation independently checked against fetched official release, launch, and license pages. Report is integrated in main; refreshing evidence path to its permanent location before removing temporary worktrees. No database installation or benchmark claimed.",
+      "reviewer": "circadian-recovery-parent",
+      "doer": "researcher-01a1a9c6-6d44",
+      "doerSource": "reviewer attestation; not authenticated identity",
+      "card": {
+        "path": "/Users/jrg/circadian/briefs/rem-recovery/work/verified/surrealdb-research",
+        "size": 1483,
+        "sha256": "353d3bd5107b018c7116d5db2a0f32f87521e2e3ad6941e5c580a23b66359f2c"
+      },
+      "evidence": [
+        {
+          "path": "/Users/jrg/circadian/docs/research/surrealdb-4.md",
+          "size": 13764,
+          "sha256": "c6786c51fb291bc9b36643edab610ffb9fe20a2aa2a63398685034a03bde16f1"
+        }
+      ],
+      "acceptedAt": "2026-11-05T05:01:38.992Z"
+    },
+    "harvest-reliability": {
+      "rationale": "Read patch; independently reviewed by final reviewer; combined tests1006/91/0. Deployed Mac1853ccd/Hivefb28570 preserving unrelated Hive guard. Replayed all four exact prior failed sessions live sequentially:21s,15s,21s,21s; each hasEpisode=true and queued=false. Validation/token budget retained; no unlimited retry.",
+      "reviewer": "circadian-recovery-parent",
+      "doer": "harvest-worker-01a1a9c6-6d6c",
+      "doerSource": "reviewer attestation; not authenticated identity",
+      "card": {
+        "path": "/Users/jrg/circadian/briefs/rem-recovery/work/done/harvest-reliability",
+        "size": 2496,
+        "sha256": "1e08486cae7bf2059c1a1aedc0f9c28997975fc041ff7d0ea00bf4a13f33368a"
+      },
+      "evidence": [
+        {
+          "path": "/Users/jrg/circadian/src/harvest.ts",
+          "size": 7256,
+          "sha256": "41e6269f9ad6d166f69f34829fed16771e24dcfdd4b1aadff50a531aab44942f"
+        },
+        {
+          "path": "/Users/jrg/circadian/src/sleep.ts",
+          "size": 70927,
+          "sha256": "745b1d05f8bd0aef9b1f4480f905553a08dd7f6cac26f61394b567a568bd8582"
+        },
+        {
+          "path": "/tmp/circadian-final-tests.0iJ4qc/bun-test.log",
+          "size": 173753,
+          "sha256": "78bf5287dbbcc79d247d079f781529c8814f0b5235cc5e6bcf041e19b2d14e90"
+        }
+      ],
+      "acceptedAt": "2026-11-05T03:48:15.767Z"
+    },
+    "review-final": {
+      "rationale": "Independent final source/tests/deployment review delivered:1006 pass,91skip,0fail; scoped hashes matched; unrelated Hive worker guard preserved. This accepts code/deployment review only. Full-nightly and natural-idle GPU acceptance remain parent obligations and will receive separate live review.",
+      "reviewer": "circadian-recovery-parent",
+      "doer": "reviewer-01a1a9c6-6d58",
+      "doerSource": "reviewer attestation; not authenticated identity",
+      "card": {
+        "path": "/Users/jrg/circadian/briefs/rem-recovery/work/done/review-final",
+        "size": 3100,
+        "sha256": "e0a797f9ebda9038c88997b82522d77e278c66c5386d32461194716e00cb3d5d"
+      },
+      "evidence": [
+        {
+          "path": "/tmp/circ-deployed-review.qikCOv/bun-test.log",
+          "size": 173867,
+          "sha256": "85fbd762b5dda010a97905572c8e4b6c249c3ca5a1a99d5fa71ed25582c00a9a"
+        },
+        {
+          "path": "/tmp/circ-final-review.AyMNip/bun-test.log",
+          "size": 173750,
+          "sha256": "8b0bf8714bb1a727ba7c8eec0ad11751371958fce75cf014368dfee0cd9fbfeb"
+        },
+        {
+          "path": "/Users/jrg/circadian/briefs/rem-recovery/gpu-evidence.md",
+          "size": 2101,
+          "sha256": "e25c72e111df58b6fe32f5124209dc55bfb1a04c02c71b434ab9cdba44701e4b"
+        }
+      ],
+      "acceptedAt": "2026-11-05T04:20:16.082Z"
+    },
+    "live-acceptance": {
+      "rationale": "Read durable independent live report. Reviewer reacquired service phase statuses,317 absorbed,pending/queue/dead0,recovered six session episodes,healthy doctor,matching scoped deployments, and natural TTL cache0/720MB samePID after31GB. Explicit limitations and truthful aggregate exit1 retained. No live requirements remain unmet within repair scope.",
+      "reviewer": "circadian-recovery-parent",
+      "doer": "reviewer-01a1a9c6-6d58",
+      "doerSource": "reviewer attestation; not authenticated identity",
+      "card": {
+        "path": "/Users/jrg/circadian/briefs/rem-recovery/work/done/live-acceptance",
+        "size": 3203,
+        "sha256": "e83817e5edb9227166b713134bc96e33c62fd0f1e6efad94b45c8ac6985eb6aa"
+      },
+      "evidence": [
+        {
+          "path": "/Users/jrg/circadian/briefs/rem-recovery/live-final.md",
+          "size": 4315,
+          "sha256": "310732199078a9157d8c89b1650ef9699835515748da914bd3f1aaab69631ee0"
+        },
+        {
+          "path": "/tmp/circ-doctor-review.jwnGmG/bun-test.log",
+          "size": 173925,
+          "sha256": "ff6dd0273160dc9f50bc7838acaa456f881476354456f54db175e136287a0031"
+        }
+      ],
+      "acceptedAt": "2026-11-05T05:02:17.862Z"
+    },
+    "gpu-retention": {
+      "rationale": "Independent live-acceptance reviewer explicitly accepted GPU gate: real allocator tests, observed same process31GB/cache1 to720MB/cache0, natural300s eviction log and unchanged PID. Parent records reviewer's judgment, not self-scoring.",
+      "reviewer": "reviewer-01a1a9c6-6d58",
+      "doer": "circadian-recovery-parent",
+      "doerSource": "reviewer attestation; not authenticated identity",
+      "card": {
+        "path": "/Users/jrg/circadian/briefs/rem-recovery/work/done/gpu-retention",
+        "size": 1092,
+        "sha256": "5903a0560825863ea79ef9183610f17111d8f4006d4047fc16bb9f8f7b2c3eec"
+      },
+      "evidence": [
+        {
+          "path": "/Users/jrg/circadian/briefs/rem-recovery/work/verified/live-acceptance",
+          "size": 3203,
+          "sha256": "e83817e5edb9227166b713134bc96e33c62fd0f1e6efad94b45c8ac6985eb6aa"
+        },
+        {
+          "path": "/Users/jrg/circadian/briefs/rem-recovery/live-final.md",
+          "size": 4315,
+          "sha256": "310732199078a9157d8c89b1650ef9699835515748da914bd3f1aaab69631ee0"
+        }
+      ],
+      "acceptedAt": "2026-11-05T05:02:28.127Z"
+    },
+    "nightly-recovery": {
+      "rationale": "Independent live-acceptance reviewer explicitly confirmed full scheduled code path,317 absorbed,zero backlog/queue/dead,all six recovered session episodes,REM and doctor exit0,healthy doctor and unchanged schedules. Overall exit1 is intentionally retained historical phase failure, not concealed; two existing non-failing warnings documented. Parent records independent judgment.",
+      "reviewer": "reviewer-01a1a9c6-6d58",
+      "doer": "circadian-recovery-parent",
+      "doerSource": "reviewer attestation; not authenticated identity",
+      "card": {
+        "path": "/Users/jrg/circadian/briefs/rem-recovery/work/done/nightly-recovery",
+        "size": 1200,
+        "sha256": "9a45b3d9d34ee8b604e89159ad9372072de40e4a2fabafabb8dc04629289c9c8"
+      },
+      "evidence": [
+        {
+          "path": "/Users/jrg/circadian/briefs/rem-recovery/work/verified/live-acceptance",
+          "size": 3203,
+          "sha256": "e83817e5edb9227166b713134bc96e33c62fd0f1e6efad94b45c8ac6985eb6aa"
+        },
+        {
+          "path": "/Users/jrg/circadian/briefs/rem-recovery/live-final.md",
+          "size": 4315,
+          "sha256": "310732199078a9157d8c89b1650ef9699835515748da914bd3f1aaab69631ee0"
+        }
+      ],
+      "acceptedAt": "2026-11-05T05:02:33.340Z"
+    }
+  },
+  "wake": {
+    "fingerprint": "8669a7572844fd887c9341f594f5da19ffa2d568de766b58f5b27a754074dee9",
+    "attempts": 0,
+    "lastAt": "2026-11-05T05:01:43.368Z",
+    "status": "actionable",
+    "pending": false,
+    "receivedAt": "2026-11-05T05:03:15.313Z"
+  },
+  "blocked": null,
+  "park": null,
+  "createdAt": "2026-11-05T03:22:32.521Z",
+  "updatedAt": "2026-11-05T05:03:15.314Z"
+}

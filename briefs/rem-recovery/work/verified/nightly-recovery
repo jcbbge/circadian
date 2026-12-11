@@ -1,0 +1,19 @@
+id: nightly-recovery
+parent: -
+put: 2026-11-04T21:23:04
+by: circadian-recovery
+profile: -
+thread: -
+
+PURPOSE: The full scheduled harvest, consolidation, and health chain must work and backlog must clear.
+INTENT: Verify full nightly recovery against live Hive and Mac scheduler wiring.
+NOW: Wait for harvest/model repairs, run real full chain safely, verify counts and exit evidence. No new recurring jobs.
+LATER: none.
+SOURCES: src/nightly.ts deployed Mac 98f6a93 and Hive 9ab9b98; previous live five-episode test left 285 pending. Reacquire current count before run.
+TEARDOWN: none
+--- continuation ---
+nq-state: na
+nq-pass: 1
+
+DID: Full existing nightly service03:47:28–04:50:37Z:317 absorbed,backlog0,queued/dead0,propagation success,health0fail. Four historical failures replayed successfully. Two fresh truncations recovered via queue; service exit1 intentionally retains initial harvest failure, REM/doctor exit0. Doctor count correction9074a49 deployed and live-checked. Evidence /Users/jrg/circadian/briefs/rem-recovery/live-final.md.
+UNMET: Independent live acceptance assigned to live-acceptance card. Two non-failing redundancy warnings remain and are explicitly documented, not hidden.

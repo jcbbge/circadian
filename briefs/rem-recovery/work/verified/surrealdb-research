@@ -1,0 +1,22 @@
+id: surrealdb-research
+parent: -
+put: 2026-11-04T21:24:27
+by: circadian-recovery
+profile: -
+thread: -
+
+PURPOSE: Determine whether SurrealDB 4 offers a substantive DX/UX/agentic improvement.
+INTENT: Sourced research, no installation or adoption.
+NOW: Execute /Users/jrg/circadian/briefs/rem-recovery/research.md in /Users/jrg/circadian/.worktrees/recovery-research.
+LATER: Parent independently verifies report.
+SOURCES: Operator https://surrealdb.com/4; full preverified facts and scope in referenced brief.
+Do you understand the intent and purpose?
+What questions do you have?
+What details are ambiguous?
+TEARDOWN: none
+--- continuation ---
+nq-state: 0
+nq-pass: 1
+
+DID: Researched supplied page and official releases/docs/pricing/tagged license fetched 2026-11-05. Committed 1eb4c21717238c36a3a820543e77f52d19bd8452; only docs/research/surrealdb-4.md changed. Verdict not now for Circadian authoritative storage; proposed separately authorized disposable local derived-index experiment. Verified release metadata v4.0.0 stable published Nov 3. Flagged launch/release SQL window-function conflict and v4 tagged license naming 3.0. Sources and proposed success/failure gates in report. git diff --check passed; no DB install/services/migrations/tests or benchmarks. No measured DX/UX/agent gain; vendor benchmarks distinguished from observations.
+UNMET: No research requirements unmet. Independent parent citation/recommendation acceptance pending; runtime fit intentionally unproven.

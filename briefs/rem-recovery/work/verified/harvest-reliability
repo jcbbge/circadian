@@ -1,0 +1,27 @@
+id: harvest-reliability
+parent: -
+put: 2026-11-04T21:24:35
+by: circadian-recovery
+profile: -
+thread: -
+
+PURPOSE: Fix failed harvest recovery without relaxing validation or overwhelming model.
+INTENT: Diagnose and implement harvest/sleep reliability fixes.
+NOW: Execute /Users/jrg/circadian/briefs/rem-recovery/harvest.md in /Users/jrg/circadian/.worktrees/recovery-harvest.
+LATER: Parent integrates and performs coordinated live replay.
+SOURCES: Full preverified incident timings, baseline, scope and reporting in referenced brief.
+Do you understand the intent and purpose?
+What questions do you have?
+What details are ambiguous?
+TEARDOWN: none
+--- continuation ---
+nq-state: 0
+nq-pass: 2
+
+DID: Committed c862b7ba6fd70c925c10fc8c60ee2767e7fa7b33. Changed src/harvest.ts, src/harvest.test.ts, src/sleep.ts. Queue harvest failures; skip pending/dead IDs without reporting success; remove outer retries around llm.ts errors; bounded malformed retry adds format feedback; actual attempts flow to queue/drain. No token-limit or validation relaxation.
+Checks: isolated CIRCADIAN_HOME, live opt-in unset: targeted 14 pass; full 1000 pass/91 skip/0 fail. Raw full output /tmp/circadian-harvest-suite.HnjxC1/bun-test.log. Initial tests failed only canonical /var vs /private/var expectations, corrected and rerun. HTTP fixtures exercise real CLI, transport, pending/dead files and counts, no module mocks or live model calls.
+Reacquired Hive llm-draft events 2026-11-04: 61744665-df31-493a-81db-b2a7c4737ef2 (busy); rollout-2026-11-04T01-06-43-01a1a418-140b-7861-96fb-4d4687224523 (6000-token truncation); rollout-2026-11-04T02-24-55-01a1a45f-abfb-7250-8ec2-ecd35bed996d (2253-char malformed); rollout-2026-11-04T06-18-33-01a1a535-9222-7432-8d1b-a28e488c4463 (2285-char malformed). All four transcript paths still exist on Hive.
+Bounded replay after integration: set TRANSCRIPT to ONE exact failed file, then from Hive checkout:
+CIRCADIAN_SLEEP_EVENT="$(jq -nc --arg p "$TRANSCRIPT" --arg s "$(basename "$TRANSCRIPT" .jsonl)" '{transcript_path:$p,session_id:$s,scope:"global"}')" bun src/sleep.ts --worker
+Only use for not-already-queued IDs; queued recovery: CIRCADIAN_DRAIN_MAX_ENTRIES=1 bun src/sleep.ts --drain. Inspect episode/llm-draft event and queue, not worker exit alone. Parent owns live replay.
+UNMET: Independent acceptance/integration/live replay pending. Exact malformed reply defect unknown (outputs not retained); format-feedback efficacy unproven on real model. No live service changes.

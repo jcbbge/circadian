@@ -1,0 +1,24 @@
+id: live-acceptance
+parent: -
+put: 2026-11-04T22:53:44
+by: circadian-recovery
+profile: -
+thread: -
+
+PURPOSE: Independently accept live nightly/backlog recovery and GPU memory release, not merely source wiring.
+INTENT: Final read-only live verification by existing reviewer01a1a9c6-6d58.
+NOW: Review doctor count correction9074a49 in recovery-main (1008pass/91skip). Independently inspect Hive service/logs since2026-11-05T03:47:28Z: full run ended04:50:37Z,317 absorbed, propagation succeeded, doctor exited0, pending episodes0/queued+dead0; service exit1 intentionally retains two initial harvest truncations that queue drain recovered. Confirm original four failed session episodes now exist. Read GPU/live-final evidence when supplied and obtain own cache/footprint read-only snapshot. No model requests or writes.
+LATER: none.
+SOURCES: /Users/jrg/circadian/briefs/rem-recovery/gpu-evidence.md; live-final.md will contain completed receipt; raw Hive logs/circadian.events.jsonl/nightly-consolidation.log. ssh -o ClearAllForwardings=yes hive-tunnel; source /home/jrg/circadian. Existing review brief scope/no-model constraints remain.
+Do you understand the intent and purpose?
+What questions do you have?
+What details are ambiguous?
+TEARDOWN: none
+--- continuation ---
+nq-state: 0
+nq-pass: 1
+
+DID: ACCEPT live recovery within stated limits. Independently SSH-read systemd:03:47:28–04:50:37Z,exit1. Phase events:harvest1,drain ok,REM0,doctor0. Absorb317/attempt317,held0,deferred0; propagation50/52. Native read-only findNewEpisodes/loadDigestedHashes gives pending0; queue/dead files0 lines. Recovered four original failure IDs from Nov4 events and matched all4 episode session/provenance_session frontmatter (03:46:13–03:47:11). Two new initial failures queued then recovered04:01:38/53; their episode IDs checked. Read replay log, live-final.md, doctor JSON healthy:true/absorbed317/backlog0, and mind commit d5352b4 (196 new,856 bumps,5 distilled).
+Doctor9074a49 code accepted: independent isolated full bun test1008pass/91skip/0fail,42.83s; /tmp/circ-doctor-review.jwnGmG/bun-test.log. Hive85c998a doctor/test SHA256 matches Mac. No blocking new defect.
+GPU live gate ACCEPT: own earlier samePID36816 snapshots31GB/cache1,TTL276 then54s; at05:01:05Z own curl GET/v1/cache reports0,max1,TTL300; footprint -p36816 reports720MB. Existing production log contains TTL300 expiry; parent receipt pins event04:59:57 and no restart/manual clear. Independent allocator/TTL-method tests previously2/2; code routes expiry through patched release. One attempted full-file read of huge llm.log exceeded tool string limit; targeted grep succeeded. No model requests/source edits/service actions by reviewer.
+UNMET: none for bounded live acceptance. Residuals: run intentionally remains exit1 for recovered initial phase failures, not clean exit0;435 memory candidates rejected by unchanged validation, not lossless semantic ingestion;2 nonfailing redundancy warnings;91 baseline test skips; backlog CPU heap remains proportional. Whole Mac/Hive application trees differ outside reviewed partition. Future runs not guaranteed failure-free. Parent owns operational cleanup and final acceptance of this report.

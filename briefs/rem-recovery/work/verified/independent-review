@@ -1,0 +1,25 @@
+id: independent-review
+parent: -
+put: 2026-11-04T21:24:22
+by: circadian-recovery
+profile: -
+thread: -
+
+PURPOSE: Independent acceptance of deployed recovery and subsequent GPU repair.
+INTENT: Read-only review and test evidence.
+NOW: Execute complete brief at /Users/jrg/circadian/briefs/rem-recovery/review.md; cwd /Users/jrg/circadian/.worktrees/recovery-review.
+LATER: Review GPU repair when parent supplies it.
+SOURCES: Complete preverified facts, partitions, reporting and done-when in referenced brief; 98f6a93.
+Do you understand the intent and purpose?
+What questions do you have?
+What details are ambiguous?
+TEARDOWN: none
+--- continuation ---
+nq-state: 0
+nq-pass: 1
+
+DID: Read contracts and 98f6a936662a2b5fa7e32bc85f80d2a45df8aefa diff; reviewed dotfiles 310eded5473475e09afef35fc72c2f748f7c079c shim/tests/plist against installed wrapper_cache.py. No source edits, commits, services changed, private mind copied, or live model calls.
+Checks: env -u CIRCADIAN_LIVE_LLM CIRCADIAN_HOME=/tmp/circ-review.rV1NPy CIRCADIAN_TEST_MIND=/tmp/circ-review.rV1NPy/mind bun test: 997 pass,91 skip,0 fail (44.35s). /Users/jrg/local-llm/venv/bin/python3 /Users/jrg/dotfiles/launchagents/test_mlx_memory.py: 2 pass (0.158s). Raw bun-test.log, mlx-test.log and source-sha256.txt preserved under /tmp/circ-review.rV1NPy/. Executable test source remains committed.
+Finding MEDIUM robustness gap (pre-existing size risk, not introduced regression): src/rem-popmem.ts:507-517 limits batches to 12 episodes but accepts unlimited bytes. Pure buildPropagationPrompts([], [{filename:"large.md",filepath:"",content:"x".repeat(1000000),hash:"x"}]) emits 1000419 chars. Recommend explicit size/token admission and loud deferred handling for oversized episodes; no silent truncation. findNewEpisodes:369-388 still retains whole backlog bodies; generator bounds temporary prompt count, not total heap.
+Static checks: nightly preserves nonzero child failures while attempting all phases. Propagation only includes absorbedEpisodes; malformed/throw discards partial union with judged:false. MLX shim patches the actual eviction global before server start; real allocator/production eviction methods exercised without model loading.
+UNMET: No regression test for later-batch malformed/throw or mixed absorbed/deferred propagation membership. Live PID36816 idle-TTL allocator release and Hive five-episode claims not independently accepted. 9ab9b98 object unavailable locally; application-file identity UNKNOWN. Weekly-care historical evidence bundle/candidate IDs not supplied by current recovery brief. Parent owns live gates and fixes; report completion is not live acceptance.

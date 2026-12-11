@@ -1,0 +1,24 @@
+id: review-final
+parent: -
+put: 2026-11-04T21:39:48
+by: circadian-recovery
+profile: -
+thread: -
+
+PURPOSE: Independently accept final recovery corrections and GPU live evidence.
+INTENT: Read-only final review by existing reviewer01a1a9c6-6d58.
+NOW: Parent is adding 32KiB whole-prompt UTF-8 byte ceiling and tests in /Users/jrg/circadian/.worktrees/recovery-main; review when commit supplied. Independently reacquire Hive/Mac application hashes (ssh -o ClearAllForwardings=yes hive-tunnel) and inspect /Users/jrg/circadian/briefs/rem-recovery/gpu-evidence.md plus installed cache mechanism. Read-only /v1/cache and footprint allowed, no model requests. Review harvest fix when parent integrates it. Report each independent acceptance separately, explicit residuals.
+LATER: Parent full-nightly live run receipt, verify log metadata and counters when supplied.
+SOURCES: Initial review accepted with medium byte-cap finding; dotfiles310eded; GPU evidence receipt; project contracts. Previous reviewer brief scope/report rules remain in /Users/jrg/circadian/briefs/rem-recovery/review.md.
+Do you understand the intent and purpose?
+What questions do you have?
+What details are ambiguous?
+TEARDOWN: none
+--- continuation ---
+nq-state: 0
+nq-pass: 1
+
+DID: Independent code/deployment acceptance complete at Mac1853ccd6224a92a963be1a102a381df41949295e. Exact final HEAD isolated bun test:1006pass/91skip/0fail,48.09s; raw /tmp/circ-deployed-review.qikCOv/bun-test.log. Reviewed harvest c862b7b/b404613, byte-cap/atomic collector ed46c8e and diagnostics1853ccd. Whole UTF-8 prompt32KiB, <=12 whole episodes, no truncation, partial judgments discarded on later failure; harvest queue/retry/dead-letter retention tested. No blocking new defect found.
+Final deployment independently SSH-checked Hivefb285709248ff540653b96592493610945c177c5: nightly/rem/harvest and changed test SHA256s match Mac. sleep.ts differs only preserved MW_WORKER early exit; /tmp/circ-review.rV1NPy/hive-final-sleep.ts. Entire application trees are NOT identical: unrelated platform files differ, initial raw tree evidence in /tmp/circ-review.rV1NPy/{mac,hive}-tree.txt.
+GPU: independently reran real allocator+TTL-method tests2/2, raw /tmp/circ-review.rV1NPy/mlx-test.log; inspected installed explicit clear and TTL expiry sharing patched release. GET cache max1/TTL300 with ongoing traffic. Parent receipt reports explicit production eviction18GB to551MB; mechanism supported, measurement not independently repeated. No source edits, model requests or service operations by reviewer.
+UNMET: Live recovery NOT accepted: live-final.md absent after two5m latch waits and10m unanswered parent ask, then read ENOENT. Four-session replay/full-nightly counters therefore not checked. Natural uninterrupted idle-TTL expiry unproven. Parent owns supplying receipt; follow-up reviewer should read /Users/jrg/circadian/briefs/rem-recovery/live-final.md and independently check remote log metadata/counters. CPU backlog heap proportional to backlog remains agreed out of incident scope. This done closes the review report, not recovery acceptance.

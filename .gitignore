@@ -46,3 +46,8 @@ logs/.rem-popmem.ifdue.lock
 logs/pending-sleep.lock
 mind-lanes/
 logs/witness/
+
+# turn-recall lab: a live SQLite store (84MB), regenerable by src/turn-live.ts
+turns/
+# private local audit evidence — never a repository deliverable
+logs/contamination-audit-*.md
