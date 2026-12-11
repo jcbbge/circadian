@@ -58,7 +58,13 @@ export async function runNightly(): Promise<number> {
         next_action: "inspect refs/circadian/import/hive and fm/hive, then retry without altering local edits", context: {} });
     }
   }
-  const phases = hiveUrl ? [["harvest.ts"], ["doctor.ts", "--alert"]] : [["harvest.ts"], ["rem-popmem.ts", "--drain"], ["doctor.ts", "--alert"]];
+  // A follower has no REM, and rem-popmem is what drains the pending-sleep
+  // queue. Without this phase a failed draft on the M5 had no drainer at all
+  // and sat until a human ran `sleep.ts --drain` by hand. Drain BEFORE harvest
+  // so recovered episodes are absorbed by the same night's harvest.
+  const phases = hiveUrl
+    ? [["sleep.ts", "--drain"], ["harvest.ts"], ["doctor.ts", "--alert"]]
+    : [["harvest.ts"], ["rem-popmem.ts", "--drain"], ["doctor.ts", "--alert"]];
   for (const [script, ...args] of phases) {
     const result = spawnSync(bun, [join(home, "src", script), ...args], {
       cwd: home, env: { ...process.env, CIRCADIAN_HOME: home }, stdio: "inherit",

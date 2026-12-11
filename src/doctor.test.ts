@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "fs";
 import * as path from "path";
 import { tmpdir } from "os";
-import { ccSettingsMissingHooks, ccSettingsMissingHooksFromPath, latestEpisodeProgress } from "./doctor.ts";
+import { ccSettingsMissingHooks, ccSettingsMissingHooksFromPath, isWorkerTranscript, expectedLaunchdLabels, latestEpisodeProgress } from "./doctor.ts";
 import { WAKE_PARTS } from "./wake-payload.ts";
 import { renderSelf } from "./render.ts";
 
@@ -150,6 +150,44 @@ if (process.platform === "linux") describe("doctor on a fresh Linux mind", () =>
     const { status, report } = linuxDoctor(0.1, { grazeFailure: true });
     expect(status).toBe(1);
     expect(report.checks.find(c => c.name === "graze")?.level).toBe("FAIL");
+  });
+});
+
+describe("worker/regular split in the doctor's session evidence", () => {
+  function transcript(firstTurn: string): string {
+    const d = fs.mkdtempSync(path.join(tmpdir(), "doctor-worker-"));
+    dirs.push(d);
+    const p = path.join(d, "session.jsonl");
+    fs.writeFileSync(p, JSON.stringify({ type: "message", message: { role: "user", content: [{ type: "text", text: firstTurn }] } }) + "\n");
+    return p;
+  }
+  test("a worker-brief opening is a worker transcript, not a regular session that failed to wake", () => {
+    expect(isWorkerTranscript(transcript("You are the CODER (AGNT) for this worktree. Read and execute your brief."))).toBe(true);
+    expect(isWorkerTranscript(transcript("Read the file /tmp/work/.instr/coder-1.md now and follow it exactly as your instructions"))).toBe(true);
+  });
+  test("a human opening is a regular session", () => {
+    expect(isWorkerTranscript(transcript("hey, can you look at the doctor on the m5?"))).toBe(false);
+  });
+  test("MW_WORKER=1 marks a live worker regardless of the opening turn", () => {
+    const p = transcript("hey, can you look at the doctor on the m5?");
+    const prev = process.env.MW_WORKER;
+    process.env.MW_WORKER = "1";
+    try {
+      expect(isWorkerTranscript(p)).toBe(true);
+    } finally {
+      if (prev === undefined) delete process.env.MW_WORKER;
+      else process.env.MW_WORKER = prev;
+    }
+  });
+});
+
+describe("machine role decides what a machine owes", () => {
+  test("a follower owes no local rem catch-up; a standalone Mac does", () => {
+    expect(expectedLaunchdLabels(true)).toEqual(["com.circadian.rem", "com.circadian.doctor"]);
+    expect(expectedLaunchdLabels(false, "darwin")).toEqual([
+      "com.circadian.rem", "com.circadian.rem-catchup", "com.circadian.doctor",
+    ]);
+    expect(expectedLaunchdLabels(false, "linux")).toEqual(["com.circadian.rem", "com.circadian.doctor"]);
   });
 });
 

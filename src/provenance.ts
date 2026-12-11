@@ -14,7 +14,7 @@
 // Later mentions of these phrases (jrg discussing a brief, this very
 // post-mortem) never trigger the gate.
 
-import { readFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync } from "node:fs";
 import { hostname } from "node:os";
 import { normalizeTurnText } from "./transcript-format.ts";
 
@@ -186,11 +186,23 @@ export function firstUserTurnFromText(transcriptText: string): string {
 }
 
 /** First user turn straight from a JSONL transcript file (graze path — the
- * delta may start mid-session, so the gate must look at the file's head). */
-export function firstUserTurnFromTranscript(transcriptPath: string): string {
+ * delta may start mid-session, so the gate must look at the file's head).
+ * maxBytes bounds the read for cheap classification of many transcripts
+ * (doctor); the opening turn sits at the head, so a prefix is sufficient. */
+export function firstUserTurnFromTranscript(transcriptPath: string, maxBytes?: number): string {
   let raw = "";
   try {
-    raw = readFileSync(transcriptPath, "utf8");
+    if (maxBytes && maxBytes > 0) {
+      const fd = openSync(transcriptPath, "r");
+      try {
+        const buf = Buffer.alloc(maxBytes);
+        raw = buf.subarray(0, readSync(fd, buf, 0, maxBytes, 0)).toString("utf8");
+      } finally {
+        closeSync(fd);
+      }
+    } else {
+      raw = readFileSync(transcriptPath, "utf8");
+    }
   } catch {
     return "";
   }

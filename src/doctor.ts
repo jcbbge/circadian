@@ -37,6 +37,8 @@ import { selfSimilarity, detectSelfStutter } from "./immune.ts";
 import { adaptRenderedForStutterCheck, parseSelfSections } from "./migrate.ts";
 import { isPendingEntryStuck, PENDING_ATTEMPTS_CAP, PENDING_STALE_HOURS } from "./sleep.ts";
 import { WAKE_PARTS } from "./wake-payload.ts";
+import { hiveTransfer } from "./mind-transfer.ts";
+import { firstUserTurnFromTranscript, isDroneOpening, isFleetPacketOpening } from "./provenance.ts";
 
 const CIRCADIAN_HOME = process.env.CIRCADIAN_HOME || path.join(homedir(), "circadian");
 const LOG_DIR = path.join(CIRCADIAN_HOME, "logs");
@@ -174,11 +176,30 @@ function findUnaddressed(procEvents: CircadianEvent[]): CircadianEvent[] {
 // ---------- session evidence (cheap probe) ----------
 
 /**
+ * A worker (fleet drone) session never owes wake/graze/sleep: its hooks exit 0
+ * by design and its episode/checkpoint are gated by the provenance guards.
+ * The doctor must not read a drone transcript as a regular session that failed
+ * to wake. MW_WORKER is the live flag; historical transcripts are classified by
+ * their opening user turn, the same rule sleep.ts/graze.ts use.
+ */
+export function isWorkerTranscript(transcriptPath: string): boolean {
+  if (process.env.MW_WORKER === "1") return true;
+  const first = firstUserTurnFromTranscript(transcriptPath, 256_000);
+  return isDroneOpening(first) || isFleetPacketOpening(first, transcriptPath);
+}
+
+/**
  * Walk transcript directories for .jsonl files modified within the expected
  * window. This is a cheap filesystem probe — NOT a process re-run. It tells
- * us whether a session "should have" triggered wake/sleep/graze.
+ * us whether a REGULAR session "should have" triggered wake/sleep/graze;
+ * worker sessions are excluded, since they correctly emit none of those.
  */
-function findRecentTranscripts(dirs: string[], maxAgeHours: number): { found: boolean; latest: number | null } {
+function findRecentTranscripts(
+  dirs: string[],
+  maxAgeHours: number,
+  opts: { regularOnly?: boolean } = {}
+): { found: boolean; latest: number | null } {
+  const regularOnly = opts.regularOnly ?? true;
   const cutoff = Date.now() - maxAgeHours * 3_600_000;
   let latest = 0;
   const maxDepth = 5;
@@ -201,7 +222,9 @@ function findRecentTranscripts(dirs: string[], maxAgeHours: number): { found: bo
         fileCount++;
         try {
           const st = fs.statSync(full);
-          if (st.mtimeMs > cutoff && st.mtimeMs > latest) latest = st.mtimeMs;
+          if (st.mtimeMs > cutoff && (!regularOnly || !isWorkerTranscript(full)) && st.mtimeMs > latest) {
+            latest = st.mtimeMs;
+          }
         } catch {
           /* ignore */
         }
@@ -852,18 +875,30 @@ function checkSystemdTimer(): void {
 // ---------- launchd agents ----------
 
 /**
+ * Which circadian launchd agents this machine's role actually owes.
+ * A follower (circadian.hiveTransfer set) lands hive's mind on its nightly
+ * `com.circadian.rem` job; it must NOT carry a catch-up agent, because that
+ * payload runs REM and the join makes hive the only REM. A standalone Mac
+ * still needs catch-up so a slot missed while the lid was closed runs later.
+ */
+export function expectedLaunchdLabels(follower: boolean, platform: NodeJS.Platform = process.platform): string[] {
+  if (!follower && platform === "darwin") return ["com.circadian.rem", "com.circadian.rem-catchup", "com.circadian.doctor"];
+  return ["com.circadian.rem", "com.circadian.doctor"];
+}
+
+/**
  * Parses `launchctl list` columns: PID (or "-"), last-exit Status, Label.
  * Non-zero last exit is WARN, never FAIL — the ledger's unaddressed-failure
  * logic already owns FAIL semantics; failing here too would cry wolf.
  */
-function checkLaunchdAgents(): void {
+function checkLaunchdAgents(follower: boolean): void {
   const r = tryExec("launchctl list");
   if (!r.ok) {
     add("launchd agents", "WARN", `launchctl unavailable — cannot verify scheduled agents (${r.out.split("\n")[0] || "no output"})`);
     return;
   }
 
-  const labels = ["com.circadian.rem", "com.circadian.rem-catchup", "com.circadian.doctor"];
+  const labels = expectedLaunchdLabels(follower);
   const statusOf: Record<string, number> = {};
   for (const line of r.out.split("\n")) {
     const cols = line.trim().split(/\s+/);
@@ -896,9 +931,16 @@ async function main() {
   const corr = correlation("doctor");
   const events = readLedger();
 
-  // Session evidence: are there recent transcripts that imply a session
-  // should have triggered wake/sleep/graze?
+  // Session evidence: are there recent REGULAR transcripts that imply a
+  // session should have triggered wake/sleep/graze? Worker (fleet drone)
+  // sessions are excluded — their hooks exit 0 and they deposit no episode.
   const sessionEvidence = findRecentTranscripts([PROJECTS_DIR, PI_SESSIONS_DIR], SESSION_EXPECTED_HOURS);
+
+  // A follower mind (circadian.hiveTransfer set) does not run REM: hive
+  // consolidates both minds and this machine lands hive's export nightly.
+  // Holding it to a local rem event would cry cardinal silence for a process
+  // the join deliberately removed.
+  const follower = hiveTransfer(MIND_DIR).length > 0;
 
   // Core: read the ledger for each process
   checkLedger(events);
@@ -912,7 +954,15 @@ async function main() {
   } else {
     checkProcess("sleep", events, SESSION_EXPECTED_HOURS, sessionEvidence.found);
   }
-  checkProcess("rem", events, REM_EXPECTED_HOURS, true); // rem is always expected (time-scheduled)
+  if (follower) {
+    add(
+      "rem",
+      "IDLE",
+      "follower mind (circadian.hiveTransfer set): hive runs the one REM; this machine lands hive's mind nightly and sends its episodes, so no local rem event is owed"
+    );
+  } else {
+    checkProcess("rem", events, REM_EXPECTED_HOURS, true); // rem is always expected (time-scheduled)
+  }
 
   // Supplementary cheap probes
   await checkLLM();
@@ -927,7 +977,7 @@ async function main() {
   checkWorldviewMotion();
   checkPendingSleepQueue();
   if (process.platform === "linux") checkSystemdTimer();
-  else if (process.platform === "darwin") checkLaunchdAgents();
+  else if (process.platform === "darwin") checkLaunchdAgents(follower);
 
   const anyFail = checks.some((c) => c.level === "FAIL");
 
