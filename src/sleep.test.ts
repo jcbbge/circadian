@@ -249,7 +249,7 @@ describe("dead-letter retention", () => {
       ];
       writeFileSync(join(root, "logs", "pending-sleep.dead.jsonl"), lines.join("\n") + "\n");
       const r = rotateDeadLetters(root);
-      expect(r).toEqual({ rotated: 1, kept: 2, unparseable: 0 });
+      expect(r).toEqual({ rotated: 1, kept: 2, unparseable: 0, sourceGone: 0 });
       const live = readFileSync(join(root, "logs", "pending-sleep.dead.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l).session_id);
       expect(live).toEqual(["fresh", "undated"]);
       const archived = readFileSync(join(root, "logs", "pending-sleep.dead-archive.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l).session_id);
@@ -260,8 +260,27 @@ describe("dead-letter retention", () => {
     const { rotateDeadLetters } = await import("./sleep.ts");
     const root = home();
     try {
-      expect(rotateDeadLetters(root)).toEqual({ rotated: 0, kept: 0, unparseable: 0 });
+      expect(rotateDeadLetters(root)).toEqual({ rotated: 0, kept: 0, unparseable: 0, sourceGone: 0 });
       expect(existsSync(join(root, "logs", "pending-sleep.dead-archive.jsonl"))).toBe(false);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
+});
+
+test("a dead letter whose transcript is gone rotates regardless of age", async () => {
+  const { rotateDeadLetters } = await import("./sleep.ts");
+  const root = mkdtempSync(join(tmpdir(), "circ-dead-gone-"));
+  try {
+    mkdirSync(join(root, "logs"), { recursive: true });
+    const fresh = new Date(Date.now() - 2 * 86_400_000).toISOString();
+    const present = join(root, "still-here.jsonl");
+    writeFileSync(present, "{}\n");
+    writeFileSync(join(root, "logs", "pending-sleep.dead.jsonl"), [
+      JSON.stringify({ session_id: "gone", queued_at: fresh, transcript_path: join(root, "vanished.jsonl") }),
+      JSON.stringify({ session_id: "replayable", queued_at: fresh, transcript_path: present }),
+    ].join("\n") + "\n");
+    const r = rotateDeadLetters(root);
+    expect(r).toEqual({ rotated: 1, kept: 1, unparseable: 0, sourceGone: 1 });
+    const live = readFileSync(join(root, "logs", "pending-sleep.dead.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l).session_id);
+    expect(live).toEqual(["replayable"]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

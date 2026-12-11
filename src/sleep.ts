@@ -148,31 +148,38 @@ export const DEAD_LETTER_RETENTION_DAYS = 90;
 export function rotateDeadLetters(
   home: string,
   now = Date.now()
-): { rotated: number; kept: number; unparseable: number } {
+): { rotated: number; kept: number; unparseable: number; sourceGone: number } {
   const live = join(home, "logs", "pending-sleep.dead.jsonl");
   const archive = join(home, "logs", "pending-sleep.dead-archive.jsonl");
-  if (!existsSync(live)) return { rotated: 0, kept: 0, unparseable: 0 };
+  if (!existsSync(live)) return { rotated: 0, kept: 0, unparseable: 0, sourceGone: 0 };
   const cutoff = now - DEAD_LETTER_RETENTION_DAYS * 24 * 3_600_000;
   const keptLines: string[] = [];
   const rotatedLines: string[] = [];
   let unparseable = 0;
+  let sourceGone = 0;
   for (const line of readFileSync(live, "utf8").split("\n")) {
     if (!line.trim()) continue;
     let when: number | null = null;
+    let transcript = "";
     try {
-      const entry = JSON.parse(line) as { queued_at?: string; ts?: string };
+      const entry = JSON.parse(line) as { queued_at?: string; ts?: string; transcript_path?: string };
       const stamp = Date.parse(entry.queued_at ?? entry.ts ?? "");
       when = Number.isFinite(stamp) ? stamp : null;
+      transcript = typeof entry.transcript_path === "string" ? entry.transcript_path : "";
     } catch { unparseable += 1; }
-    // An entry with no readable timestamp cannot be aged, so it stays put and
-    // an operator can see it — never silently archived.
-    if (when !== null && when < cutoff) rotatedLines.push(line);
+    // Dead letter exists to be replayable. With its transcript gone it can
+    // never become memory, so age is irrelevant: archive it and stop reporting
+    // a decision that no longer exists. An entry with no readable timestamp
+    // and no source question stays put — never silently archived.
+    const gone = transcript.length > 0 && !existsSync(transcript);
+    if (gone) sourceGone += 1;
+    if (gone || (when !== null && when < cutoff)) rotatedLines.push(line);
     else keptLines.push(line);
   }
-  if (rotatedLines.length === 0) return { rotated: 0, kept: keptLines.length, unparseable };
+  if (rotatedLines.length === 0) return { rotated: 0, kept: keptLines.length, unparseable, sourceGone };
   appendFileSync(archive, rotatedLines.join("\n") + "\n");
   writeFileSync(live, keptLines.length > 0 ? keptLines.join("\n") + "\n" : "");
-  return { rotated: rotatedLines.length, kept: keptLines.length, unparseable };
+  return { rotated: rotatedLines.length, kept: keptLines.length, unparseable, sourceGone };
 }
 const LOCK_STALE_MS = 15 * 60 * 1000; // a lock older than this belonged to a drain that died mid-run
 
@@ -1401,7 +1408,7 @@ async function runDrain(): Promise<void> {
     if (rotation.rotated > 0) {
       ok({
         process: "sleep", phase: "deadletter-rotate", correlation_id: corr,
-        summary: `rotated ${rotation.rotated} dead letter(s) older than ${DEAD_LETTER_RETENTION_DAYS}d into the archive`,
+        summary: `rotated ${rotation.rotated} dead letter(s) into the archive (${rotation.sourceGone} with a missing transcript, the rest past ${DEAD_LETTER_RETENTION_DAYS}d)`,
         context: { rotated: rotation.rotated, kept: rotation.kept, unparseable: rotation.unparseable },
       });
     }

@@ -48,6 +48,7 @@ const EPISODES_DIR = path.join(MIND_DIR, "episodes");
 // FIXED CONTRACT (W1): failed sleep drafts queue here for REM-driven re-run.
 const PENDING_SLEEP_QUEUE = path.join(LOG_DIR, "pending-sleep.jsonl");
 const PENDING_SLEEP_DEAD = path.join(LOG_DIR, "pending-sleep.dead.jsonl");
+const PENDING_SLEEP_DEAD_ARCHIVE = path.join(LOG_DIR, "pending-sleep.dead-archive.jsonl");
 const LLM_BASE_URL =
   process.env.CIRCADIAN_LLM_BASE_URL || process.env.LOCAL_LLM_BASE_URL || "http://127.0.0.1:10240/v1";
 const LLM_API_KEY = llmApiKey();
@@ -890,15 +891,19 @@ export function deadLetterSummary(raw: string): { count: number; oldestHours: nu
 
 function checkPendingSleepDeadLetters(): void {
   const raw = readOrEmpty(PENDING_SLEEP_DEAD);
+  // Rotated entries are still evidence; report them so a clean live file never
+  // reads as "nothing ever failed".
+  const archived = readOrEmpty(PENDING_SLEEP_DEAD_ARCHIVE).split("\n").filter((l) => l.trim()).length;
+  const archiveNote = archived > 0 ? `; ${archived} rotated to pending-sleep.dead-archive.jsonl` : "";
   if (!raw.trim()) {
-    add("sleep dead letters", "IDLE", "no dead-lettered episodes; nothing awaiting review");
+    add("sleep dead letters", "IDLE", `no dead-lettered episodes awaiting review${archiveNote}`);
     return;
   }
   const { count, oldestHours, unparseable } = deadLetterSummary(raw);
   add(
     "sleep dead letters",
     "WARN",
-    `${count} episode(s) dead-lettered, oldest ${oldestHours !== null ? fmtAge(oldestHours) : "unknown age"} — each never became memory; review ${PENDING_SLEEP_DEAD} (old entries rotate to pending-sleep.dead-archive.jsonl)${unparseable > 0 ? `; ${unparseable} unparseable line(s)` : ""}`
+    `${count} episode(s) dead-lettered, oldest ${oldestHours !== null ? fmtAge(oldestHours) : "unknown age"} — each never became memory; review ${PENDING_SLEEP_DEAD} (old or source-gone entries rotate to pending-sleep.dead-archive.jsonl)${archiveNote}${unparseable > 0 ? `; ${unparseable} unparseable line(s)` : ""}`
   );
 }
 
