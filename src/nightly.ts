@@ -2,7 +2,7 @@
 // Preserve each phase's failure without stranding successfully harvested episodes.
 import { execFileSync, spawnSync } from "node:child_process";
 import { receive, send } from "./join-sync.ts";
-import { fetchHive } from "./mind-transfer.ts";
+import { fetchHive, NIGHTLY_FETCH_MS } from "./mind-transfer.ts";
 import { importLane, landLane } from "./lane.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -46,7 +46,10 @@ export async function runNightly(): Promise<number> {
   catch { /* not the M5, or no join */ }
   if (hiveUrl) {
     try {
-      if (!(await fetchHive(mind, hiveUrl))) throw new Error("hive's export could not be fetched");
+      // The nightly may wait: it is a background job, and a 1.5 s interactive
+      // budget degraded the landing on an ordinary cold SSH handshake.
+      let why = "hive's export could not be fetched";
+      if (!(await fetchHive(mind, hiveUrl, { timeoutMs: NIGHTLY_FETCH_MS, onError: (r) => { why = r; } }))) throw new Error(why);
       importLane(mind, "hive", { preserveLocalScopes: true });
       const landed = spawnSync("git", ["-C", mind, "merge-base", "--is-ancestor", "fm/hive", "main"]);
       if (landed.status !== 0) landLane(mind, "hive", { preserveLocalScopes: true });

@@ -70,10 +70,29 @@ export function hiveTransfer(repo: string): string {
   return git(repo, ["config", "--local", "--get-all", "circadian.hiveTransfer"], { optional: true }).trim();
 }
 
-export async function fetchHive(repo: string, url: string): Promise<boolean> {
-  if (!/^ssh:\/\/(?:[\w.-]+@)?[a-zA-Z0-9][\w.-]*(?::\d+)?\/[\w./-]+$/.test(url)) return false;
+/** How long a NIGHTLY landing may wait for the fetch. The wake path stays on
+ * the 1.5 s interactive budget (a session must not stall on SSH), but the
+ * nightly is a background job: 1.5 s was tight enough that an ordinary cold
+ * SSH handshake degraded the landing, and the M5 then ran a whole day on a
+ * mind it never received. */
+export const NIGHTLY_FETCH_MS = 30_000;
+
+export interface FetchHiveOptions {
+  timeoutMs?: number;
+  /** Why the fetch failed, for the caller's degraded event. Without this the
+   * ledger only says "could not be fetched", which names no obstruction. */
+  onError?: (reason: string) => void;
+}
+
+export async function fetchHive(repo: string, url: string, opts: FetchHiveOptions = {}): Promise<boolean> {
+  const fail = (reason: string): false => { opts.onError?.(reason); return false; };
+  if (!/^ssh:\/\/(?:[\w.-]+@)?[a-zA-Z0-9][\w.-]*(?::\d+)?\/[\w./-]+$/.test(url)) {
+    return fail("hive transfer URL is not a strict ssh:// URL");
+  }
+  const timeoutMs = opts.timeoutMs ?? HIVE_FETCH_MS;
   const pending = `refs/circadian/pending/${randomUUID()}`;
   try {
+    let timedOut = false;
     const fetched = await new Promise<boolean>(resolve => {
       const child = spawn("git", ["-C", repo, "-c", "protocol.allow=never", "-c", "protocol.ssh.allow=always",
         "-c", "fetch.negotiationAlgorithm=noop", "-c", "core.sshCommand=ssh -o BatchMode=yes -o StrictHostKeyChecking=yes",
@@ -82,18 +101,27 @@ export async function fetchHive(repo: string, url: string): Promise<boolean> {
         detached: true, stdio: "ignore", env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1" },
       });
       const timer = setTimeout(() => {
+        timedOut = true;
         if (child.pid) try { process.kill(-child.pid, "SIGKILL"); } catch { /* already exited */ }
-      }, HIVE_FETCH_MS);
-      child.once("error", () => { clearTimeout(timer); resolve(false); });
-      child.once("close", code => { clearTimeout(timer); resolve(code === 0); });
+      }, timeoutMs);
+      child.once("error", (e) => { clearTimeout(timer); resolve(false); opts.onError?.(`git fetch could not start: ${e.message}`); });
+      child.once("close", code => {
+        clearTimeout(timer);
+        if (code !== 0) opts.onError?.(timedOut ? `git fetch exceeded ${timeoutMs}ms and was killed` : `git fetch exited ${code}`);
+        resolve(code === 0);
+      });
     });
     if (!fetched) return false;
     const tip = git(repo, ["rev-parse", "--verify", `${pending}^{commit}`]).trim();
     const before = git(repo, ["rev-parse", "--verify", hiveImport], { optional: true }).trim();
-    if (before) git(repo, ["merge-base", "--is-ancestor", before, tip]);
-    git(repo, ["update-ref", hiveImport, tip, before]);
+    if (before) {
+      try { git(repo, ["merge-base", "--is-ancestor", before, tip]); }
+      catch { return fail("hive's export is not a descendant of the imported ref (history was rewritten)"); }
+    }
+    try { git(repo, ["update-ref", hiveImport, tip, before]); }
+    catch { return fail("the import ref moved while landing (a concurrent fetch won the race)"); }
     return true;
-  } catch { return false; }
+  } catch (e) { return fail((e as Error).message); }
   finally { git(repo, ["update-ref", "-d", pending], { optional: true }); }
 }
 

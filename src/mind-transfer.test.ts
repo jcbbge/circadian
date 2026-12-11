@@ -72,3 +72,15 @@ test("projected histories in both directions contain no local USER, refs or orig
     expect(() => exportMind(paths.hive, "hive")).toThrow("machine-local object");
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test("a failed fetch names its obstruction instead of reporting a bare false", async () => {
+  const { fetchHive, HIVE_FETCH_MS, NIGHTLY_FETCH_MS } = await import("./mind-transfer.ts");
+  const reasons: string[] = [];
+  // A background landing may wait much longer than an interactive wake.
+  expect(NIGHTLY_FETCH_MS).toBeGreaterThan(HIVE_FETCH_MS);
+  expect(await fetchHive("/nonexistent", "https://hive/relay.git", { onError: (r) => reasons.push(r) })).toBe(false);
+  expect(reasons[0]).toContain("ssh://");
+  reasons.length = 0;
+  expect(await fetchHive("/nonexistent", "ssh://hive/nonexistent-relay.git", { timeoutMs: 2_000, onError: (r) => reasons.push(r) })).toBe(false);
+  expect(reasons[0]).toBeTruthy();
+});
