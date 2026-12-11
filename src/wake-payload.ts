@@ -179,7 +179,13 @@ export function correctionsFromUser(user: string): string {
   return remaining.slice(0, next.exec(remaining)?.index ?? remaining.length).trim();
 }
 
-export function operatorWake(letter: string, scope: string, now: string, user: string): string {
+export function operatorWake(
+  letter: string,
+  scope: string,
+  now: string,
+  user: string,
+  capabilities?: string
+): string {
   const next = now.match(/^## (?:Next move|Flight plan)[^\S\n]*\n+([^\n]+)/m)?.[1]?.trim();
   const corrections = correctionsFromUser(user);
   return [
@@ -188,6 +194,12 @@ export function operatorWake(letter: string, scope: string, now: string, user: s
     next && `Next move: ${next}`,
     corrections,
     `More memory on demand: circadian recall ${scope} or circadian view.`,
+    // Enabled-tool guidance belongs to the harness contract, never to
+    // remembered data: it follows the memory blocks, exactly as in
+    // buildPayload. Dropping it on the operator path silently disabled the
+    // views/checks doors for every operator session (regression caught by
+    // views-discovery).
+    capabilities,
   ].filter(Boolean).join("\n\n");
 }
 

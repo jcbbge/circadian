@@ -337,11 +337,20 @@ async function runHook(): Promise<void> {
     });
   }
 
+  // Enabled-tool guidance is a harness contract, not memory. Both wake shapes
+  // carry it; an operator wake without it silently disables the views/checks
+  // doors even though the extension is configured ON.
+  const capabilities = (() => {
+    const state = readExtensions(CIRCADIAN_HOME);
+    return [state.views ? viewsInstructions(scope) : "", state.checks ? checksInstructions(state.views) : ""]
+      .filter(Boolean).join("\n\n") || undefined;
+  })();
+
   const view = leanOperator ? undefined : recallScope(MIND, scope, { slim, evidenceTokens: slim ? 0 : Math.ceil(evidence.length / 4) });
   const scopedNow = view?.now || (leanOperator || scope === "global" ? files["NOW.md"] : "");
-  const payload = leanOperator ? operatorWake(files["LETTER.md"], scope, scopedNow, files["USER.md"]) : buildPayload({
+  const payload = leanOperator ? operatorWake(files["LETTER.md"], scope, scopedNow, files["USER.md"], capabilities) : buildPayload({
     scope, here: view?.here, elsewhere: view?.elsewhere,
-    capabilities: (() => { const state = readExtensions(CIRCADIAN_HOME); return [state.views ? viewsInstructions(scope) : "", state.checks ? checksInstructions(state.views) : ""].filter(Boolean).join("\n\n") || undefined; })(),
+    capabilities,
     away: whileAway(CIRCADIAN_HOME, scope, Date.now(), process.env.CIRCADIAN_SESSION || "", process.env.CIRCADIAN_LANE || ""),
     self: "", // scope-specific atom origins live in <mind:here>; global has no local beliefs
     user: files["USER.md"],

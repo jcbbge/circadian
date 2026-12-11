@@ -491,9 +491,13 @@ describe("wakeNotice (pure)", () => {
     expect(WAKE_NOT_DELIVERED).toBe(wakeNotice(null, ""));
   });
 
-  test("payloadScope reads the wake's first line, and only that", () => {
+  test("payloadScope reads the scope marker's own line, and only that", () => {
     expect(payloadScope("Resolved scope: circadian\nNext move: land it")).toBe("circadian");
-    expect(payloadScope("Next move: x\nResolved scope: arc")).toBeUndefined();
+    // The operator wake leads with the letter, so the marker is not the first
+    // line — but it must still be a whole line, never a phrase inside prose.
+    expect(payloadScope("Next move: x\nResolved scope: arc")).toBe("arc");
+    expect(payloadScope("We wrote Resolved scope: arc in the letter")).toBeUndefined();
+    expect(payloadScope("Resolved scope: arc because it is local")).toBeUndefined();
   });
 });
 

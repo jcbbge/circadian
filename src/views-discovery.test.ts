@@ -79,12 +79,17 @@ test("actual isolated wake adds enabled usage and tolerates disabled or malforme
   const enabled = await run(home, args, project);
   expect(payloadScope(enabled)).toBe("travel");
   expect(enabled).toContain(viewsInstructions("travel"));
-  expect(enabled.indexOf(viewsInstructions("travel"))).toBeLessThan(enabled.indexOf("<mind:"));
+  // Guidance is outside every remembered block. The operator wake carries no
+  // <mind:> wrappers, so compare against the blocks that are actually there
+  // rather than an ordering that only held for the full payload.
+  const remembered = [...enabled.matchAll(/<mind:[^>]+>([\s\S]*?)<\/mind:[^>]+>/g)].map((m) => m[1]).join("\n");
+  expect(remembered).not.toContain(viewsInstructions("travel"));
   writeFileSync(join(home, "extensions.json"), "not json");
   const malformed = await run(home, args, project);
   expect(payloadScope(malformed)).toBe("travel");
   expect(malformed).not.toContain("Coordinated views ON");
-  expect(malformed).toContain("<mind:here");
+  // Malformed config fails closed to a plain wake, not a missing injection.
+  expect(malformed).toContain("Resolved scope: travel");
 });
 
 test("visible status reports configuration without claiming usage, and disabled output is unchanged", async () => {

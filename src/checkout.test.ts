@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { atomId, serializeAtom } from "./atoms.ts";
 import { renderSelf } from "./render.ts";
-import { buildPayload } from "./wake-payload.ts";
+import { operatorWake } from "./wake-payload.ts";
 import { checkout } from "./checkout.ts";
 
 const script = join(import.meta.dir, "checkout.ts");
@@ -96,6 +96,9 @@ describe("checkout of a mind ref", () => {
     const self = checkout(repo).self;
     writeFileSync(join(repo, "SELF.md"), self);
     const files = {
+      // The operator wake leads with the letter (0aeeedd); a fixture without
+      // one produces an almost-empty payload and proves nothing.
+      "LETTER.md": "# To the next me\n\nRead this first.\n",
       "CONSTITUTION.md": "# Constitution\n", "CONSTITUTION-JOSH.md": "# Josh\n",
       "USER.md": "# User\n", "greeting.md": "Back at work.\n",
     };
@@ -103,26 +106,37 @@ describe("checkout of a mind ref", () => {
     git(repo, "add", "-A"); git(repo, "commit", "-qm", "rendered mind");
     const now = readFileSync(join(repo, "NOW.md"), "utf8");
     writeFileSync(join(repo, "scoreboard.jsonl"), JSON.stringify({ type: "wake", ts: new Date().toISOString() }) + "\n");
-    const expected = buildPayload({ self: "", now, user: files["USER.md"], greeting: "",
-      constitution: files["CONSTITUTION.md"], constitutionJosh: files["CONSTITUTION-JOSH.md"],
-      scope: "global", here: "", elsewhere: "" });
+    // No extensions.json in the fixture, so the operator wake carries no
+    // capability note: letter + scope + now + user, exactly.
+    const expected = operatorWake(files["LETTER.md"], "global", now, files["USER.md"]);
     const p = spawnSync("bun", [join(import.meta.dir, "wake.ts")], {
       encoding: "utf8", input: "", timeout: 10000,
       env: { ...process.env, HOME: root, CIRCADIAN_HOME: home, CIRCADIAN_SCOPE: "global", CIRCADIAN_ROLE: "", CIRCADIAN_BUN_BIN: "/bin/true" },
     });
     expect(p.status).toBe(0);
     expect(p.stdout).toBe(expected + "\n");
-    // If checkout cannot fold the committed ledger, Law 7 still delivers
-    // the original file payload; the degraded event explains the fallback.
+
+    // The operator wake never consults the committed ref (checkout is a
+    // full-payload path), so a broken ledger cannot change what it delivers.
     writeFileSync(join(repo, "beliefs.jsonl"), "not json\n");
     git(repo, "add", "-A"); git(repo, "commit", "-qm", "broken ledger");
-    const fallback = spawnSync("bun", [join(import.meta.dir, "wake.ts")], {
+    const operatorFallback = spawnSync("bun", [join(import.meta.dir, "wake.ts")], {
       encoding: "utf8", input: "", timeout: 10000,
       env: { ...process.env, HOME: root, CIRCADIAN_HOME: home, CIRCADIAN_SCOPE: "global", CIRCADIAN_ROLE: "", CIRCADIAN_BUN_BIN: "/bin/true" },
     });
-    expect(fallback.status).toBe(0);
-    expect(fallback.stdout).toBe(expected + "\n");
-    expect(fallback.stderr).toContain("wake/checkout DEGRADED");
+    expect(operatorFallback.status).toBe(0);
+    expect(operatorFallback.stdout).toBe(expected + "\n");
+
+    // A tier-stamped (full-payload) wake IS the checkout consumer: on a
+    // ledger that cannot fold, Law 7 still delivers the file payload and the
+    // degraded event explains the fallback.
+    const tiered = spawnSync("bun", [join(import.meta.dir, "wake.ts")], {
+      encoding: "utf8", input: "", timeout: 10000,
+      env: { ...process.env, HOME: root, CIRCADIAN_HOME: home, CIRCADIAN_SCOPE: "global", CIRCADIAN_ROLE: "ORCH", CIRCADIAN_BUN_BIN: "/bin/true" },
+    });
+    expect(tiered.status).toBe(0);
+    expect(tiered.stdout).toContain("[Circadian] WAKE");
+    expect(tiered.stderr).toContain("wake/checkout DEGRADED");
   });
 });
 

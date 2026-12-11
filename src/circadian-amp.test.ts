@@ -7,6 +7,10 @@ import { join } from "node:path";
 const home = mkdtempSync(join(tmpdir(), "circadian-amp-test-"));
 mkdirSync(join(home, "mind"));
 symlinkSync(import.meta.dir, join(home, "src"), "dir");
+// The operator wake leads with LETTER.md and carries scope/NOW/USER; a
+// fixture without a letter produces an almost-empty injection.
+writeFileSync(join(home, "mind", "LETTER.md"), "# To the next me\n\nRead this first.\n");
+writeFileSync(join(home, "mind", "USER.md"), "# User\n");
 writeFileSync(join(home, "mind", "SELF.md"), "## Doctrine\n\n**Motion is the metric.**\n");
 writeFileSync(join(home, "mind", "NOW.md"), `## Last sleep\n\n${new Date().toISOString()}\n`);
 writeFileSync(join(home, "mind", "greeting.md"), "Back to the work.");
@@ -41,7 +45,7 @@ function captureHandlers(): Map<string, Handler> {
 }
 
 describe("circadian-amp agent.start", () => {
-  test("returns wake payload with mind markers on first agent.start per thread", async () => {
+  test("returns the operator wake (letter + scope) on first agent.start per thread", async () => {
     const handlers = captureHandlers();
     const agentStart = handlers.get("agent.start");
     expect(agentStart).toBeDefined();
@@ -54,7 +58,8 @@ describe("circadian-amp agent.start", () => {
     })) as { message?: { content: string; display?: boolean } };
 
     expect(result?.message?.content).toBeTruthy();
-    expect(result?.message?.content).toMatch(/<mind:/);
+    expect(result?.message?.content).toContain("# To the next me");
+    expect(result?.message?.content).toContain("Resolved scope: ");
     expect(result?.message?.display).toBe(false);
   });
 
